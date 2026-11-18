@@ -9,9 +9,15 @@ import DownloadIcon from "@/components/DownloadIcon";
 import { WidgetIcon } from "@/components/WidgetIcon";
 import { CloseIcon } from "@/app/stackView/[id]/components/icon/CloseIcon";
 import { useEffect, useState } from "react";
+import { useSession } from "next-auth/react";
 
 export const SongActionsSticker = () => {
   const context = useSongContext();
+  const { data: session, status: sessionStatus } = useSession();
+  // Пока сессия грузится, роль неизвестна — считаем певчим, иначе панель
+  // успевает мелькнуть у тех, кому она не положена
+  const isRegent =
+    sessionStatus === "loading" ? false : session?.user?.role === "регент";
   const { handleShare } = useShareSong();
   const { handleDownload, isDownloading } = useDownloadSong();
   const { handlePrint, isLoading: isPrinting, PrintElement } = usePrintSong();
@@ -41,6 +47,9 @@ export const SongActionsSticker = () => {
       window.removeEventListener("orientationchange", check);
     };
   }, []);
+
+  // Поделиться, скачать, распечатать — только регенту
+  if (!isRegent) return null;
 
   if (isMobile && !open) {
     return (
