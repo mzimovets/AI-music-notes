@@ -31,6 +31,8 @@ const serwist = new Serwist({
       matcher: ({ request }: { request: Request }) => {
         const path = new URL(request.url).pathname;
         return (
+          request.headers.get("X-Notes-Refresh") === "1" ||
+          ["/songs", "/stacks", "/categories"].includes(path) ||
           path === "/api/build-id" ||
           path === "/api/local-server" ||
           path === "/api/system-status" ||
@@ -58,9 +60,13 @@ const serwist = new Serwist({
         networkTimeoutSeconds: 3,
         plugins: [
           new ExpirationPlugin({ maxEntries: 1, maxAgeSeconds: 24 * 60 * 60 }),
-          new CacheableResponsePlugin({ statuses: [0, 200] }),
+          new CacheableResponsePlugin({ statuses: [200] }),
         ],
       }),
+    },
+    {
+      matcher: ({ url }) => url.pathname.startsWith("/meals-pdf/"),
+      handler: new CacheFirst({ cacheName: "meal-assets" }),
     },
     // Кэшируем PDF и картинки с бэкенда (через rewrite /uploads/*)
     {
@@ -71,11 +77,7 @@ const serwist = new Serwist({
       handler: new CacheFirst({
         cacheName: "uploads-cache",
         plugins: [
-          new ExpirationPlugin({
-            maxEntries: 500,
-            maxAgeSeconds: 30 * 24 * 60 * 60,
-          }),
-          new CacheableResponsePlugin({ statuses: [0, 200] }),
+          new CacheableResponsePlugin({ statuses: [200] }),
         ],
       }),
     },
@@ -90,11 +92,7 @@ const serwist = new Serwist({
       handler: new CacheFirst({
         cacheName: "pdfjs-assets",
         plugins: [
-          new ExpirationPlugin({
-            maxEntries: 10,
-            maxAgeSeconds: 30 * 24 * 60 * 60,
-          }),
-          new CacheableResponsePlugin({ statuses: [0, 200] }),
+          new CacheableResponsePlugin({ statuses: [200] }),
         ],
       }),
     },
@@ -107,11 +105,7 @@ const serwist = new Serwist({
       handler: new CacheFirst({
         cacheName: "category-images",
         plugins: [
-          new ExpirationPlugin({
-            maxEntries: 50,
-            maxAgeSeconds: 30 * 24 * 60 * 60,
-          }),
-          new CacheableResponsePlugin({ statuses: [0, 200] }),
+          new CacheableResponsePlugin({ statuses: [200] }),
         ],
       }),
     },
@@ -138,10 +132,10 @@ const serwist = new Serwist({
         cacheName: "pages",
         // 0.5s — быстрее переходим к кешу при офлайне или медленной сети
         networkTimeoutSeconds: 0.5,
-        plugins: [
-          new ExpirationPlugin({ maxEntries: 500, maxAgeSeconds: 7 * 24 * 60 * 60 }),
-          new CacheableResponsePlugin({ statuses: [200] }),
-        ],
+        // Единая запись через syncLibrary: фоновый ответ Next, страница
+        // входа или заглушка платы не перетрут рабочую офлайн-страницу.
+        matchOptions: { ignoreVary: true, ignoreSearch: true },
+        plugins: [{ cacheWillUpdate: async () => null }],
       }),
     },
     // RSC-пейлоады — клиентская навигация Next.js App Router (отдельный кэш)
@@ -162,10 +156,10 @@ const serwist = new Serwist({
       handler: new NetworkFirst({
         cacheName: "pages-rsc-app",
         networkTimeoutSeconds: 0.5,
-        plugins: [
-          new ExpirationPlugin({ maxEntries: 500, maxAgeSeconds: 7 * 24 * 60 * 60 }),
-          new CacheableResponsePlugin({ statuses: [200] }),
-        ],
+        // Единая запись через syncLibrary: фоновый ответ Next, страница
+        // входа или заглушка платы не перетрут рабочую офлайн-страницу.
+        matchOptions: { ignoreVary: true, ignoreSearch: true },
+        plugins: [{ cacheWillUpdate: async () => null }],
       }),
     },
     // defaultCache покрывает: Next.js static, images, Google Fonts, RSC payloads

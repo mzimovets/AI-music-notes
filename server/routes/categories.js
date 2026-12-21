@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { database } from "../index.js";
+import { database, io } from "../index.js";
 import { pushLocalChangeToRemote } from "../push-remote.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -47,7 +47,8 @@ const normalizeItems = (items) => {
 export const categoriesRoutes = (app) => {
   app.get("/categories", (req, res) => {
     database.findOne({ _id: CATEGORIES_ID }, (err, doc) => {
-      if (err) console.log("err", err);
+      if (err) return res.sendStatus(503);
+      res.set("Cache-Control", "no-store");
 
       if (doc?.items) {
         res.json({ status: "ok", items: doc.items });
@@ -93,7 +94,8 @@ export const categoriesRoutes = (app) => {
 
       database.update({ _id: CATEGORIES_ID }, doc, { upsert: true }, (err) => {
         console.log("updating categories:", items.length);
-        if (err) console.log("err", err);
+        if (err) return res.sendStatus(500);
+        io.emit("library-changed");
         res.json({ status: "ok", items });
         if (!err) pushLocalChangeToRemote(doc);
 

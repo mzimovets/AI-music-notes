@@ -58,7 +58,9 @@ function loadPdfjsLib() {
 async function readFromCache(url: string): Promise<ArrayBuffer | null> {
   if (typeof caches === "undefined") return null;
   try {
-    const hit = await caches.match(url, { ignoreSearch: true, ignoreVary: true });
+    const path = new URL(url, location.origin).pathname;
+    const name = path.startsWith("/uploads/") ? "uploads-cache" : path.startsWith("/meals-pdf/") ? "meal-assets" : undefined;
+    const hit = await caches.match(url, { cacheName: name, ignoreSearch: true, ignoreVary: true });
     return hit ? await hit.arrayBuffer() : null;
   } catch {
     return null;
@@ -139,4 +141,15 @@ export function evictPdfDocument(key: string) {
   if (!entry) return;
   docs.delete(key);
   entry.then((doc) => doc?.destroy?.()).catch(() => {});
+}
+
+// Открытая страница может всё ещё рисоваться. Не разрушаем документ
+// под ней, просто перестаём выдавать старую версию при следующем открытии.
+export function forgetPdf(url: string) {
+  const path = new URL(url, location.origin).pathname;
+  docs.forEach((_, key) => {
+    try {
+      if (new URL(key, location.origin).pathname === path) docs.delete(key);
+    } catch {}
+  });
 }

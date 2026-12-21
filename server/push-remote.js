@@ -46,7 +46,7 @@ export async function pushSongToRemote(doc) {
   form.append("doc", JSON.stringify(doc));
 
   const filename = doc.file?.filename;
-  if (filename) {
+  if (filename && !doc.deletedAt) {
     const filePath = path.join(__dirname, "uploads", filename);
     if (fs.existsSync(filePath)) {
       const blob = new Blob([fs.readFileSync(filePath)], {

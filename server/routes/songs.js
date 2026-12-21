@@ -1,6 +1,7 @@
+import { libraryList } from "../library-cache.js";
 import fs from "fs";
 import path from "path";
-import { database } from "../index.js";
+import { database, io } from "../index.js";
 import { pushLocalChangeToRemote } from "../push-remote.js";
 import { optimizeIfNeeded } from "../scan-optimizer.js";
 
@@ -17,6 +18,7 @@ function optimizeUploadedScanInBackground(songId, filePath) {
     if (!result.optimized) return;
     database.update({ _id: songId }, { $set: { updatedAt: Date.now() } }, {}, (err) => {
       if (err) return console.log("err", err);
+      io.emit("library-changed");
       database.findOne({ _id: songId }, (findErr, doc) => {
         if (!findErr && doc) pushLocalChangeToRemote(doc);
       });
@@ -59,6 +61,7 @@ function syncSongIntoStacks(songId) {
           {},
           (updErr) => {
             if (updErr) return console.log("err", updErr);
+            io.emit("library-changed");
             console.log(`Обновлена песня ${songId} в стопке ${stack._id}`);
             database.findOne({ _id: stack._id }, (err, doc) => {
               if (!err && doc) pushLocalChangeToRemote(doc);
@@ -79,12 +82,7 @@ export const songsRoutes = (app, urlencodedParser, upload) => {
     });
   });
 
-  app.get("/songs", (req, res) => {
-    database.find({ docType: "song", deletedAt: { $exists: false } }, (err, docs) => {
-      if (err) console.log("err", err);
-      res.json({ status: "ok", docs });
-    });
-  });
+  app.get("/songs", libraryList(database, "song"));
 
   app.get("/songs/:category", (req, res) => {
     console.log("GET songs category", req.params);
@@ -109,7 +107,8 @@ export const songsRoutes = (app, urlencodedParser, upload) => {
       }
       database.insert({ _id: req.params.songId, ...serverSong }, (err, doc) => {
         console.log("adding song: ", req.params.songId, serverSong);
-        if (err) console.log("err", err);
+        if (err) return res.sendStatus(500);
+        io.emit("library-changed");
         res.json({ status: "ok", doc });
         // Мгновенный push на мастер (фоново, не блокирует ответ)
         if (!err && doc) pushLocalChangeToRemote(doc);
@@ -144,7 +143,9 @@ export const songsRoutes = (app, urlencodedParser, upload) => {
           { $set: { ...serverSong } },
           (err, num) => {
             console.log("edited song: ", req.params.songId);
-            if (err) console.log("err", err);
+            if (err) return res.sendStatus(500);
+            if (!num) return res.sendStatus(404);
+            io.emit("library-changed");
             res.json({ status: "ok", doc: num });
             // Получаем обновлённый документ и пушим на мастер (фоново)
             if (!err) {
@@ -178,7 +179,9 @@ export const songsRoutes = (app, urlencodedParser, upload) => {
       { $set: { deletedAt: Date.now(), updatedAt: Date.now() } },
       (err, num) => {
         console.log("soft-deleted song: ", req.params.songId, num);
-        if (err) console.log("err", err);
+        if (err) return res.sendStatus(500);
+        if (!num) return res.sendStatus(404);
+        io.emit("library-changed");
         res.json({ status: "ok", num });
         // Получаем помеченный документ и пушим на мастер (фоново)
         if (!err) {

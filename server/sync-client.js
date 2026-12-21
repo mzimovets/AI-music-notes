@@ -3,6 +3,8 @@
 // Каждые 5 минут тянет изменения с интернет-сервера через /api/sync/export.
 
 import fs from "fs";
+import { createHash, randomUUID } from "node:crypto";
+import { fileDigest } from "./library-cache.js";
 import path from "path";
 import { syncCertificate, syncCertificateIfDue } from "./cert-sync.js";
 import { fileURLToPath } from "url";
@@ -51,58 +53,37 @@ function saveLastSyncTimestamp(ts) {
   fs.writeFileSync(STATE_FILE, JSON.stringify({ timestamp: ts }), "utf8");
 }
 
-async function downloadFile(filename) {
+async function downloadFile(filename, expected) {
+  if (path.basename(filename) !== filename || expected === null) return false;
   const dest = path.join(__dirname, "uploads", filename);
+  const tmp = dest + "." + randomUUID() + ".part";
   const url = `${INTERNET_URL}/uploads/${encodeURIComponent(filename)}`;
-
-  /**
-   * Раньше здесь стояло "файл с таким именем уже есть — выходим", и
-   * заменённый на мастере файл до платы не доезжал никогда: имя-то прежнее.
-   * Именно так переделанные (облегчённые) сканы оставались тяжёлыми на
-   * плате, и та же беда ждала бы любую исправленную регентом ноту.
-   *
-   * Сверяем размер через HEAD — это один дешёвый запрос вместо полной
-   * перекачки. Если размер не сообщили, ведём себя как раньше (не качаем
-   * заново), чтобы не тянуть все файлы при каждой синхронизации.
-   */
-  if (fs.existsSync(dest)) {
-    try {
-      const head = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(10_000) });
-      const remoteSize = parseInt(head.headers.get("content-length") ?? "", 10);
-      if (!head.ok || !Number.isFinite(remoteSize)) return;
-      if (remoteSize === fs.statSync(dest).size) return;
-      console.log(`[sync] Файл изменился на мастере, забираю заново: ${filename}`);
-    } catch {
-      return; // не смогли спросить — оставляем то, что есть
-    }
-  }
-
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (expected && await fileDigest(filename) === expected) return true;
+    const res = await fetch(url, { signal: AbortSignal.timeout(120_000), cache: "no-store" });
+    if (res.status !== 200 || res.redirected) return false;
     const buffer = Buffer.from(await res.arrayBuffer());
-    fs.writeFileSync(dest, buffer);
-    console.log(`[sync] Скачан файл: ${filename}`);
+    if (!buffer.length || (expected && createHash("sha256").update(buffer).digest("hex") !== expected)) return false;
+    await fs.promises.writeFile(tmp, buffer);
+    await fs.promises.rename(tmp, dest);
+    return true;
   } catch (e) {
-    console.warn(`[sync] Не удалось скачать файл ${filename}:`, e.message);
+    console.warn("[sync] Оставляем старый файл:", filename, e.message);
+    return false;
+  } finally {
+    await fs.promises.unlink(tmp).catch(() => {});
   }
 }
 
 function dbUpdate(query, update) {
-  return new Promise((resolve) =>
-    database.update(query, update, { upsert: true }, resolve),
+  return new Promise(resolve =>
+    database.update(query, update, { upsert: true }, err => resolve(!err)),
   );
 }
 
 function dbFind(query) {
   return new Promise((resolve) =>
     database.find(query, (err, docs) => resolve(err ? [] : docs)),
-  );
-}
-
-function dbRemove(query) {
-  return new Promise((resolve) =>
-    database.remove(query, { multi: true }, resolve),
   );
 }
 
@@ -156,19 +137,6 @@ function saveMetric(doc) {
     if (err) console.warn("[metrics] Не удалось сохранить метрику:", err.message);
     else console.log(`[metrics] Сохранена метрика: ${record.type} @ ${new Date(record.timestamp).toISOString()}`);
   });
-}
-
-function deleteLocalFile(filename) {
-  if (!filename) return;
-  const filePath = path.join(__dirname, "uploads", filename);
-  try {
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-      console.log(`[sync] Удалён файл: ${filename}`);
-    }
-  } catch (e) {
-    console.warn(`[sync] Не удалось удалить файл ${filename}:`, e.message);
-  }
 }
 
 // Полная сверка: находит локальные записи, которых нет на мастере, и пушит их.
@@ -270,7 +238,6 @@ export async function syncFromInternet() {
   console.log(
     "[sync] Проверяю обновления на интернет-сервере...",
     INTERNET_URL,
-    SYNC_API_KEY,
   );
   if (!INTERNET_URL || !SYNC_API_KEY) {
     console.warn(
@@ -331,11 +298,17 @@ export async function syncFromInternet() {
   const changeUpdated = [];
   const changeDeleted = [];
 
+  let complete = true;
   // Upsert songs — determine added vs updated
   for (const song of songs) {
     const existing = await dbFindOne({ _id: song._id });
-    await dbUpdate({ _id: song._id }, song);
-    if (song.file?.filename) await downloadFile(song.file.filename);
+    if (existing?.deletedAt) continue;
+    if (song.file?.filename && !(await downloadFile(song.file.filename, song.fileHash))) {
+      complete = false;
+      continue;
+    }
+    delete song.fileHash;
+    if (!(await dbUpdate({ _id: song._id }, song))) complete = false;
     const title = song.title || song.name || song._id;
     // Та же метка времени — значит запись пришла повторно, а содержимое
     // прежнее. В журнал такое писать нельзя: человек видит «изменились
@@ -349,7 +322,8 @@ export async function syncFromInternet() {
   // Upsert stacks
   for (const stack of stacks) {
     const existing = await dbFindOne({ _id: stack._id });
-    await dbUpdate({ _id: stack._id }, stack);
+    if (existing?.deletedAt) continue;
+    if (!(await dbUpdate({ _id: stack._id }, stack))) complete = false;
     const title = stack.title || stack.name || stack._id;
     if (!existing) changeAdded.push({ title, type: "stack" });
     else if (existing.updatedAt !== stack.updatedAt) changeUpdated.push({ title, type: "stack" });
@@ -357,27 +331,24 @@ export async function syncFromInternet() {
 
   // Категории — один документ на всю библиотеку, просто перезаписываем
   if (categories?._id) {
-    await dbUpdate({ _id: categories._id }, categories);
+    if (!(await dbUpdate({ _id: categories._id }, categories))) complete = false;
   }
 
-  // Физически удаляем soft-deleted записи у реплики вместе с файлами
-  if (deletedSongIds.length) {
-    const docsToDelete = await dbFind({ _id: { $in: deletedSongIds } });
-    for (const doc of docsToDelete) {
-      deleteLocalFile(doc.file?.filename);
-      changeDeleted.push({ title: doc.title || doc.name || doc._id, type: "song" });
+  // Даже если на плате самой записи уже нет, подтверждение нужно iPad.
+  const markers = new Map((data.deleted ?? []).map(d => [d._id, d.deletedAt]));
+  for (const [docType, ids] of [["song", deletedSongIds], ["stack", deletedStackIds]]) {
+    for (const id of ids) {
+      const doc = await dbFindOne({ _id: id });
+      const deletedAt = markers.get(id) || timestamp;
+      if (doc?.deletedAt === deletedAt) continue;
+      const marker = { _id: id, docType, deletedAt, updatedAt: deletedAt, compacted: true };
+      if (!(await dbUpdate({ _id: id }, marker))) { complete = false; continue; }
+      changeDeleted.push({ title: doc?.name || id, type: docType });
     }
-    await dbRemove({ _id: { $in: deletedSongIds } });
-  }
-  if (deletedStackIds.length) {
-    const docsToDelete = await dbFind({ _id: { $in: deletedStackIds } });
-    for (const doc of docsToDelete) {
-      changeDeleted.push({ title: doc.title || doc.name || doc._id, type: "stack" });
-    }
-    await dbRemove({ _id: { $in: deletedStackIds } });
   }
 
-  saveLastSyncTimestamp(timestamp);
+  // Повторить дельту, если данные или файлы не удалось записать.
+  if (complete) saveLastSyncTimestamp(timestamp);
   // Мастер только что прислал точное время — заодно узнаём, насколько
   // разошлись часы платы, чтобы честно датировать местные события (см.
   // логику ниже и logPushToHistory в push-remote.js)

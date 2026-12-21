@@ -6,7 +6,8 @@ import { fileURLToPath } from "url";
 import multer from "multer";
 import crypto from "crypto";
 import { execSync } from "child_process";
-import { database } from "../index.js";
+import { withFileDigests } from "../library-cache.js";
+import { database, io } from "../index.js";
 import { metricsDb } from "../metrics-db.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -108,15 +109,16 @@ export const syncRoutes = (app, upload) => {
   // Включает soft-deleted записи, чтобы реплика могла их удалить у себя.
   app.get("/api/sync/export", verifyApiKey, (req, res) => {
     const since = parseInt(req.query.since) || 0;
+    const timestamp = Date.now();
 
     database.find(
       {
         // Категории тоже переносим: без них у платы остаётся стартовый список,
         // и переименованные или добавленные регентом категории туда не доедут
         docType: { $in: ["song", "stack", "categories"] },
-        updatedAt: { $gt: since },
+        updatedAt: { $gte: since },
       },
-      (err, docs) => {
+      async (err, docs) => {
         if (err) return res.status(500).json({ error: err.message });
 
         const songs = docs.filter((d) => d.docType === "song");
@@ -124,18 +126,19 @@ export const syncRoutes = (app, upload) => {
         const categories = docs.find((d) => d.docType === "categories") ?? null;
 
         const deletedSongIds = songs
-          .filter((d) => d.deletedAt && d.deletedAt > since)
+          .filter((d) => d.deletedAt && d.deletedAt >= since)
           .map((d) => d._id);
         const deletedStackIds = stacks
-          .filter((d) => d.deletedAt && d.deletedAt > since)
+          .filter((d) => d.deletedAt && d.deletedAt >= since)
           .map((d) => d._id);
 
         const liveSongs = songs.filter((d) => !d.deletedAt);
         const liveStacks = stacks.filter((d) => !d.deletedAt);
 
         res.json({
-          timestamp: Date.now(),
-          songs: liveSongs,
+          timestamp,
+          deleted: docs.filter(d => d.deletedAt).map(({ _id, docType, deletedAt }) => ({ _id, docType, deletedAt })),
+          songs: await withFileDigests(liveSongs),
           stacks: liveStacks,
           categories,
           deletedSongIds,
@@ -146,13 +149,13 @@ export const syncRoutes = (app, upload) => {
   });
 
   // GET /api/sync/ids
-  // Возвращает только ID всех живых songs и stacks.
+  // Удалённые ID тоже заняты: старая плата не должна их восстанавливать.
   // Дополнительно возвращает songsWithMissingFiles — песни, у которых в БД
   // есть filename, но файл физически отсутствует на диске мастера.
   // Используется локальным сервером для fullReconciliation.
   app.get("/api/sync/ids", verifyApiKey, (req, res) => {
     database.find(
-      { docType: { $in: ["song", "stack"] }, deletedAt: { $exists: false } },
+      { docType: { $in: ["song", "stack"] } },
       (err, docs) => {
         if (err) return res.status(500).json({ error: err.message });
 
@@ -163,7 +166,7 @@ export const syncRoutes = (app, upload) => {
         const stackIds = stackDocs.map((d) => d._id);
 
         // Песни, у которых есть filename в БД, но файл не лежит на диске
-        const songsWithMissingFiles = songDocs
+        const songsWithMissingFiles = songDocs.filter(d => !d.deletedAt)
           .filter((d) => {
             const filename = d.file?.filename;
             if (!filename) return false;
@@ -242,6 +245,20 @@ export const syncRoutes = (app, upload) => {
     },
   );
 
+  async function filesEqual(left, right) {
+    async function digest(file) {
+      const hash = crypto.createHash("sha256");
+      for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+      return hash.digest("hex");
+    }
+    return await digest(left) === await digest(right);
+  }
+
+  function isDeleted(id) {
+    return new Promise((resolve, reject) => database.findOne({ _id: id },
+      (err, row) => err ? reject(err) : resolve(Boolean(row?.deletedAt))));
+  }
+
   // POST /api/sync/push-song
   // Принимает песню с локального сервера и сохраняет на мастере.
   // Тело: multipart/form-data
@@ -254,7 +271,7 @@ export const syncRoutes = (app, upload) => {
     "/api/sync/push-song",
     verifyApiKey,
     uploadTemp.single("file"),
-    (req, res) => {
+    (req, res, next) => {
       let doc;
       try {
         doc = JSON.parse(req.body.doc);
@@ -263,58 +280,70 @@ export const syncRoutes = (app, upload) => {
         return res.status(400).json({ error: "Некорректный JSON в поле doc" });
       }
 
-      // Если файл пришёл — кладём его с оригинальным именем из документа.
-      //
-      // Раньше здесь стояло "уже есть файл с таким именем — выбрасываем
-      // присланный". Из-за этого переделанные сканы никогда не доезжали до
-      // мастера: имя то же, значит новый (лёгкий) файл молча удалялся, а на
-      // сервере оставался старый тяжёлый. Запись в базе при этом обновлялась,
-      // и со стороны выглядело, будто всё синхронизировано.
-      //
-      // Push означает "вот текущее состояние этой ноты у реплики" — значит
-      // файл нужно принять. Сверяем размер, чтобы не переписывать зря.
-      if (req.file && doc.file?.filename) {
-        const targetPath = path.join(UPLOADS_DIR, doc.file.filename);
-        const sameFile =
-          fs.existsSync(targetPath) &&
-          fs.statSync(targetPath).size === fs.statSync(req.file.path).size;
-
-        if (sameFile) {
-          fs.unlinkSync(req.file.path);
-        } else {
-          const replacing = fs.existsSync(targetPath);
-          try {
-            fs.renameSync(req.file.path, targetPath);
-          } catch (e) {
-            if (e.code === "EXDEV") {
-              fs.copyFileSync(req.file.path, targetPath);
-              fs.unlinkSync(req.file.path);
-            } else throw e;
-          }
-          console.log(
-            `[sync/push] ${replacing ? "Заменён" : "Сохранён"} файл: ${doc.file.filename}`,
-          );
-        }
+      if (!doc?._id || (req.file && !doc.deletedAt && (!doc.file?.filename ||
+          path.basename(doc.file.filename) !== doc.file.filename))) {
+        if (req.file) fs.unlinkSync(req.file.path);
+        return res.sendStatus(400);
       }
+      acceptSong().catch(next);
+      async function acceptSong() {
+        // Удаление окончательно для данного ID. Повтор старого push с платы
+        // не должен перезаписать ни маркер, ни файл новой записи.
+        if ((await isDeleted(doc._id)) && !doc.deletedAt) {
+          if (req.file) fs.unlinkSync(req.file.path);
+          return res.json({ status: "ok", ignored: "deleted" });
+        }
+        if (doc.deletedAt) doc.deletedAt = doc.updatedAt = Date.now();
+        if (req.file && doc.deletedAt) fs.unlinkSync(req.file.path);
+        if (req.file && !doc.deletedAt && doc.file?.filename) {
+          const targetPath = path.join(UPLOADS_DIR, doc.file.filename);
+          const sameFile = fs.existsSync(targetPath) &&
+            fs.statSync(targetPath).size === req.file.size &&
+            await filesEqual(targetPath, req.file.path);
+          if (sameFile) {
+            fs.unlinkSync(req.file.path);
+          } else {
+            const replacing = fs.existsSync(targetPath);
+            try {
+              fs.renameSync(req.file.path, targetPath);
+            } catch (e) {
+              if (e.code === "EXDEV") {
+                fs.copyFileSync(req.file.path, targetPath);
+                fs.unlinkSync(req.file.path);
+              } else throw e;
+            }
+            console.log(
+              `[sync/push] ${replacing ? "Заменён" : "Сохранён"} файл: ${doc.file.filename}`,
+            );
+          }
+        }
 
-      // Upsert документа в БД мастера
-      database.update({ _id: doc._id }, doc, { upsert: true }, (err) => {
-        if (err) return res.status(500).json({ error: err.message });
-        console.log(`[sync/push] Песня upserted: ${doc._id}`);
-        res.json({ status: "ok", _id: doc._id });
-      });
+        delete doc.fileHash;
+        // Upsert документа в БД мастера
+        database.update({ _id: doc._id }, doc, { upsert: true }, (err) => {
+          if (err) return res.status(500).json({ error: err.message });
+          io.emit("library-changed");
+          console.log(`[sync/push] Песня upserted: ${doc._id}`);
+          res.json({ status: "ok", _id: doc._id });
+        });
+      }
     },
   );
 
   // POST /api/sync/push-stack
   // Принимает стопку с локального сервера и сохраняет на мастере.
   // Тело: application/json — полный документ стопки
-  app.post("/api/sync/push-stack", verifyApiKey, (req, res) => {
+  app.post("/api/sync/push-stack", verifyApiKey, async (req, res) => {
     const doc = req.body;
     if (!doc?._id) return res.status(400).json({ error: "Отсутствует _id" });
 
+    try {
+      if (!doc.deletedAt && await isDeleted(doc._id)) return res.json({ status: "ok", ignored: "deleted" });
+    } catch { return res.sendStatus(503); }
+    if (doc.deletedAt) doc.deletedAt = doc.updatedAt = Date.now();
     database.update({ _id: doc._id }, doc, { upsert: true }, (err) => {
       if (err) return res.status(500).json({ error: err.message });
+      io.emit("library-changed");
       console.log(`[sync/push] Стопка upserted: ${doc._id}`);
       res.json({ status: "ok", _id: doc._id });
     });

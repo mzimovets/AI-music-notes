@@ -72,6 +72,7 @@ export function CacheReadiness() {
   }, []);
 
   // Обработчикам событий аргумент не нужен: событие пришло бы вместо force
+  const onFinish = useCallback(() => { void refresh(true); }, [refresh]);
   const refreshOnEvent = useCallback(() => { refresh(); }, [refresh]);
 
   // Пересчёт по всякому поводу, который может изменить картину. Перезагрузка
@@ -87,7 +88,7 @@ export function CacheReadiness() {
     // попытками подряд
     const stopWatchingResume = watchResume(refreshOnEvent);
     window.addEventListener("online", refreshOnEvent);
-    window.addEventListener("sw-recache-done", refreshOnEvent);
+    window.addEventListener("sw-recache-done", onFinish);
     window.addEventListener("db-sync-complete", refreshOnEvent);
     socket.on("db-synced", refreshOnEvent);
     socket.on("stack-updated", refreshOnEvent);
@@ -96,12 +97,12 @@ export function CacheReadiness() {
       clearInterval(timer);
       stopWatchingResume();
       window.removeEventListener("online", refreshOnEvent);
-      window.removeEventListener("sw-recache-done", refreshOnEvent);
+      window.removeEventListener("sw-recache-done", onFinish);
       window.removeEventListener("db-sync-complete", refreshOnEvent);
       socket.off("db-synced", refreshOnEvent);
       socket.off("stack-updated", refreshOnEvent);
     };
-  }, [refresh, refreshOnEvent]);
+  }, [refresh, refreshOnEvent, onFinish]);
 
   const missing = readiness
     ? [...readiness.stacks, ...readiness.songs, ...readiness.categories].filter(
@@ -109,11 +110,7 @@ export function CacheReadiness() {
       )
     : [];
 
-  /**
-   * Докачивает недостающее. Программы, которые поправили после скачивания,
-   * обычным проходом не обновятся — он смотрит только на новые записи, —
-   * поэтому их перекачиваем поимённо.
-   */
+  // Ручная проверка пользуется той же очередью, что и фоновая.
   const fillGaps = useCallback(async () => {
     if (busy || !readiness) return;
     setBusy(true);
@@ -126,18 +123,6 @@ export function CacheReadiness() {
       await refresh(true);
     }
   }, [busy, readiness, refresh]);
-
-  // Само по себе, без нажатий: увидели нехватку и есть связь — докачиваем.
-  // Ровно тот случай, когда кеширование прервали, закрыв приложение
-  const autoFilled = useRef(0);
-  useEffect(() => {
-    if (!readiness?.fresh || missing.length === 0 || busy) return;
-    // Не чаще раза в пару минут, чтобы не ходить по кругу, если что-то
-    // упорно не скачивается
-    if (Date.now() - autoFilled.current < 120_000) return;
-    autoFilled.current = Date.now();
-    fillGaps();
-  }, [readiness, missing.length, busy, fillGaps]);
 
   if (!readiness) return null;
 
@@ -203,8 +188,8 @@ export function CacheReadiness() {
               </div>
               <div className="input-header" style={{ fontSize: 12, color: "rgba(0,0,0,0.45)", marginTop: 3, lineHeight: 1.4 }}>
                 {readiness.fresh
-                  ? "Список сверен с сервером только что"
-                  : "Связи с сервером нет — сверяем с последним известным списком, на сервере могло появиться что-то ещё"}
+                  ? "Список недавно сверен с сервером"
+                  : "Показан последний сохранённый список. На сервере могли появиться изменения."}
               </div>
             </div>
 
@@ -215,7 +200,7 @@ export function CacheReadiness() {
             <div className="input-header" style={{ fontSize: 13, color: "#2d2015" }}>
               {allReady
                 ? "Всё на месте. Ноты откроются без интернета."
-                : `Не хватает: ${missing.length} из ${readiness.total}`}
+                : `Не хватает: ${readiness.total - readiness.ready} из ${readiness.total}`}
             </div>
 
             {(!readiness.engineOk || !readiness.homeOk) && (
@@ -230,7 +215,7 @@ export function CacheReadiness() {
             {/* Нажимается всегда: без связи попытка просто ничего не найдёт
                 и проверка честно покажет это заново. Заблокированная кнопка
                 выглядела как поломка */}
-            {missing.length > 0 && (
+            {!allReady && (
               <button
                 onClick={fillGaps}
                 disabled={busy}

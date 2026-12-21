@@ -23,6 +23,7 @@ async function execOp(op: OfflineOp): Promise<boolean> {
         fd.append("authorLyrics", op.authorLyrics);
         fd.append("authorArrange", op.authorArrange);
         fd.append("category", op.category);
+        fd.append("reprises", JSON.stringify(op.reprises ?? []));
         fd.append("docType", "song");
         fd.append("file", file, op.filename);
 
@@ -46,6 +47,7 @@ async function execOp(op: OfflineOp): Promise<boolean> {
         fd.append("authorLyrics", op.authorLyrics);
         fd.append("authorArrange", op.authorArrange);
         fd.append("category", op.category);
+        fd.append("reprises", JSON.stringify(op.reprises ?? []));
         fd.append("docType", op.docType);
 
         if (op.fileDbKey) {

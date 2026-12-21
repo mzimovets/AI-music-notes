@@ -25,53 +25,16 @@ export default function GlobalError({ reset }: { error: Error; reset: () => void
     return () => window.removeEventListener("online", onOnline);
   }, []);
 
-  /**
-   * Повтор с нарастающей силой.
-   *
-   * Простая перезагрузка тут не спасала: страницу отдаёт тот же сервис-воркер,
-   * который и привёл к беде, — после обновления платы он держит в кеше файлы
-   * сборки со старыми именами. Человек жал «Попробовать снова» по кругу, и
-   * помогало только закрыть приложение целиком, потому что при новом запуске
-   * воркер успевает обновиться.
-   *
-   * Поэтому сначала обновляем воркер, а если и это не помогло — сбрасываем его
-   * вместе с кешем. Сброс делаем только вторым заходом: он стирает скачанные
-   * ноты, и они закачаются заново, так что зря к нему прибегать не стоит.
-   */
+  // Ошибка запуска не повод сбрасывать библиотеку, даже после
+  // нескольких попыток. Оставляем установленный офлайн-воркер на месте.
   const retry = async () => {
     setRetrying(true);
-
-    /**
-     * Ждём воркер, но недолго.
-     *
-     * Обновление воркера лезет в сеть, и без связи этот вызов не завершается
-     * вовсе: кнопка навсегда застревала на «Загружаю…», до перезагрузки дело
-     * не доходило, и помогало только закрыть приложение целиком. Что бы ни
-     * случилось с воркером, через три секунды перезагружаемся.
-     */
-    const withLimit = (work: Promise<unknown>) =>
-      Promise.race([work, new Promise((resolve) => setTimeout(resolve, 3000))]).catch(() => {});
-
     try {
-      const attempts = Number(sessionStorage.getItem("startupRetries") || 0);
-      sessionStorage.setItem("startupRetries", String(attempts + 1));
-
-      const registration = await withLimit(navigator.serviceWorker?.getRegistration() ?? Promise.resolve())
-        .then(() => navigator.serviceWorker?.getRegistration?.())
-        .catch(() => null);
-
-      if (attempts === 0) {
-        await withLimit(registration?.update() ?? Promise.resolve());
-      } else {
-        await withLimit(registration?.unregister() ?? Promise.resolve());
-        if (window.caches) {
-          await withLimit(
-            caches.keys().then((keys) => Promise.all(keys.map((key) => caches.delete(key)))),
-          );
-        }
-      }
+      await Promise.race([
+        navigator.serviceWorker?.getRegistration()?.then(reg => reg?.update()),
+        new Promise(resolve => setTimeout(resolve, 3000)),
+      ]);
     } catch {}
-
     window.location.reload();
   };
 

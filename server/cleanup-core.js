@@ -16,7 +16,7 @@ import path from "path";
  * @param {import("nedb")} opts.database — уже открытый и загруженный Datastore
  * @param {string} opts.uploadsDir — путь до server/uploads
  * @param {boolean} [opts.dryRun] — только посчитать, не трогать файлы/записи
- * @param {number} [opts.purgeDays] — возраст soft-deleted записей для удаления
+ * @param {number} [opts.purgeDays] — возраст записей для сокращения до отметки удаления
  */
 export async function runCleanup({ database, uploadsDir, dryRun = false, purgeDays = 30 }) {
   const purgeThreshold = Date.now() - purgeDays * 24 * 60 * 60 * 1000;
@@ -67,16 +67,20 @@ export async function runCleanup({ database, uploadsDir, dryRun = false, purgeDa
   }
 
   const softDeleted = allDocs
-    .filter((d) => d.deletedAt && d.deletedAt < purgeThreshold)
+    .filter((d) => ["song", "stack"].includes(d.docType) && d.deletedAt && !d.compacted && d.deletedAt < purgeThreshold)
     .map((d) => ({ id: d._id, docType: d.docType, title: d.title || d.name || d._id, deletedAt: d.deletedAt }));
 
   let purgedCount = 0;
   if (softDeleted.length > 0 && !dryRun) {
-    purgedCount = await new Promise((resolve, reject) =>
-      database.remove({ _id: { $in: softDeleted.map((d) => d.id) } }, { multi: true }, (err, num) =>
-        err ? reject(err) : resolve(num),
-      ),
-    );
+    // Планшет может вернуться и через полгода. После уборки оставляем
+    // только идентификатор, тип и время удаления, без ссылки на PDF.
+    for (const { id, docType, deletedAt } of softDeleted) {
+      const marker = { _id: id, docType, deletedAt, updatedAt: deletedAt, compacted: true };
+      purgedCount += await new Promise((resolve, reject) =>
+        database.update({ _id: id, deletedAt }, marker, {}, (err, num) =>
+          err ? reject(err) : resolve(num)),
+      );
+    }
     database.persistence.compactDatafile();
   }
 

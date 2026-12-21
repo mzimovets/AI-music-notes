@@ -1,0 +1,422 @@
+"use client";
+
+import { getBackendBaseUrl, getUploadPath } from "./client-url";
+import { fetchCategories, getCategories, type SongCategory } from "./categories-store";
+import { forgetPdf } from "./pdf-doc-cache";
+import { MEAL_FILES_MAP } from "./stack-page-plan";
+
+const SNAPSHOT = "cache-readiness-snapshot-v1";
+const INDEX = "offline-library-index-v1";
+const BUILD = process.env.NEXT_PUBLIC_BUILD_ID || "dev";
+const STAMP = "x-notes-revision";
+const options = { ignoreSearch: true, ignoreVary: true };
+const engine = [
+  "/api/pdf-worker", "/api/pdf-wasm/openjpeg.wasm", "/api/pdf-wasm/jbig2.wasm",
+  "/api/pdf-wasm/openjpeg_nowasm_fallback.js", "/api/pdf-wasm/qcms_bg.wasm",
+];
+
+interface Item {
+  id: string;
+  title: string;
+  updatedAt: number;
+  filename?: string;
+  fileHash?: string | null;
+  category?: string;
+  revision?: string;
+  meals?: string[];
+  files?: string[];
+}
+interface Snapshot { songs: Item[]; stacks: Item[] }
+interface Index {
+  removed: string[];
+  garbage: string[];
+  categories: SongCategory[];
+  // Файл на устройстве до успешной замены. Новый адрес может ещё не работать.
+  filenames: Record<string, string>;
+  stackFiles: Record<string, string[]>;
+}
+type Row = { _id: string; updatedAt?: number; [field: string]: any };
+interface Catalog {
+  docs: Row[];
+  deleted: {id: string; deletedAt: number}[];
+  local: boolean;
+  legacy?: boolean;
+}
+type Progress = (done: number, total: number) => void;
+
+function read<T>(key: string, fallback: T): T {
+  try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; }
+  catch { return fallback; }
+}
+function write(key: string, value: unknown) {
+  localStorage.setItem(key, JSON.stringify(value));
+}
+
+export function snapshot(): Snapshot {
+  return read(SNAPSHOT, { songs: [], stacks: [] });
+}
+function loadIndex(): Index {
+  const legacy = read<{songs: Item[]}>("sw-cached-state-v5", { songs: [] });
+  return read(INDEX, {
+    removed: [], garbage: [], categories: [], stackFiles: {},
+    filenames: Object.fromEntries(legacy.songs.filter(s => s.filename).map(s => [s.id, s.filename!])),
+  });
+}
+
+function validId(id: unknown): id is string {
+  return typeof id === "string" && !!id && !/[/?#\\]/.test(id) && id !== "." && id !== "..";
+}
+async function catalog(base: string, kind: "song" | "stack"): Promise<Catalog> {
+  const response = await fetch(`${base}/${kind}s?offline=1`, {
+    cache: "no-store", signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok || response.redirected) throw Error("Нет достоверного списка " + kind);
+  const data = await response.json();
+  // При поэтапном обновлении приложения плата может ещё отдавать старый
+  // формат. Показываем список, но не удаляем и не заменяем файлы по нему.
+  if (data?.status === "ok" && data.deleted === undefined && data.local === undefined)
+    Object.assign(data, { deleted: [], local: true, legacy: true });
+  if (data?.status !== "ok" || !Array.isArray(data.docs) ||
+      !data.docs.every((d: Row) => validId(d?._id) && d.docType === kind && !d.deletedAt) ||
+      !Array.isArray(data.deleted) || !data.deleted.every((d: any) => validId(d?.id) && d.deletedAt > 0) ||
+      typeof data.local !== "boolean") throw Error("Некорректный ответ " + kind);
+  return data;
+}
+
+function describe(row: Row): Item {
+  const meal = row.programSelected?.includes("Трапеза") && MEAL_FILES_MAP[row.mealType];
+  return {
+    id: row._id, title: row.name || row.title || row._id, updatedAt: Number(row.updatedAt) || 0,
+    revision: row.cacheRevision, category: row.category,
+    filename: row.file?.filename, fileHash: row.fileHash,
+    files: row.songs?.map((s: any) => s?.file?.filename).filter(Boolean),
+    meals: meal ? [meal.start, meal.end].map(f => "/meals-pdf/" + f) : undefined,
+  };
+}
+
+// Отсутствие в списке не доказывает удаление. При переходе между сайтом и
+// платой сохраняем неизвестные серверу записи и подтверждённые удаления.
+function merge(rows: Catalog, previous: Item[], kind: string, removed: Set<string>) {
+  const items = new Map(previous.map(item => [item.id, item]));
+  const accepted: Row[] = [];
+  for (const { id } of rows.deleted) removed.add(kind + "/" + id);
+  for (const id of Array.from(items.keys())) if (removed.has(kind + "/" + id)) items.delete(id);
+  for (const row of rows.docs) {
+    if (removed.has(kind + "/" + row._id)) continue;
+    const prev = items.get(row._id);
+    if (prev && prev.updatedAt > (row.updatedAt || 0)) continue;
+    // Одинаковая дата при разных байтах — плата ещё не получила новый
+    // файл или на ней нет файла. Не откатываем проверенную копию с сайта.
+    if (rows.local && prev?.fileHash && prev.updatedAt === row.updatedAt &&
+        prev.fileHash !== row.fileHash) continue;
+    items.set(row._id, describe(row));
+    accepted.push(row);
+  }
+  return { items: Array.from(items.values()), accepted };
+}
+
+let volatileLists: { songs: Row[]; stacks: Row[] } | undefined;
+export function cachedLists() {
+  return volatileLists ?? {
+    songs: read<Row[]>("offline-songs-v1", read<Row[]>("offline-songs-raw-v1", [])),
+    stacks: read<Row[]>("offline-stacks-v1", []),
+  };
+}
+function saveLists(songs: Row[], stacks: Row[], removed: Set<string>) {
+  const old = cachedLists();
+  function combine(before: Row[], incoming: Row[], kind: string) {
+    const byId = new Map(before.map(row => [row._id, row]));
+    for (const row of incoming) byId.set(row._id, row);
+    return Array.from(byId.values()).filter(row => !removed.has(kind + "/" + row._id));
+  }
+  const scores = combine(old.songs, songs, "song").sort((a, b) => (a.name || "").localeCompare(b.name || "", "ru"));
+  // Главной нужны только карточки. Полный состав хранится в HTML/RSC.
+  const programs = combine(old.stacks, stacks, "stack").map(({ songs, ...card }) => card);
+  const compact = scores.map(({ _id, name, author, authorLyrics, authorArrange, category, file, updatedAt, reprises }) =>
+    ({ _id, name, author, authorLyrics, authorArrange, category, file, updatedAt, reprises, docType: "song" }));
+  try {
+    write("offline-songs-v1", compact);
+    localStorage.removeItem("offline-songs-raw-v1");
+    write("offline-stacks-v1", programs);
+    volatileLists = undefined;
+  } catch {
+    // Даже при исчерпанной квоте онлайн-каталог остаётся доступен.
+    volatileLists = { songs: compact, stacks: programs };
+  }
+  window.dispatchEvent(new CustomEvent("library-lists"));
+  return !volatileLists;
+}
+
+const pageBuckets = ["pages", "pages-rsc-app"];
+function pageVersion(item: Item) { return BUILD + "/" + (item.revision || item.updatedAt); }
+export function routes(item: Item, kind: "song" | "stack") {
+  return kind === "song" ? ["/song/" + item.id, "/songRead/" + item.id] :
+    ["/stack/" + item.id, "/stackView/" + item.id];
+}
+function bucket(url: string) {
+  if (url.startsWith("/uploads/")) return "uploads-cache";
+  if (url.startsWith("/songs/")) return "category-images";
+  if (url.startsWith("/meals-pdf/")) return "meal-assets";
+  return "pdfjs-assets";
+}
+async function lookup(name: string, url: string) {
+  if (typeof caches === "undefined") return undefined;
+  return (await caches.open(name)).match(url, options);
+}
+export async function assetReady(url: string, revision?: string) {
+  const hit = await lookup(bucket(url), url);
+  return !!hit && (!revision || hit.headers.get(STAMP) === revision);
+}
+export async function pageReady(url: string, version?: string) {
+  for (const name of pageBuckets) {
+    const hit = await lookup(name, url);
+    if (!hit || (version && hit.headers.get(STAMP) !== version)) return false;
+  }
+  return true;
+}
+export async function itemReady(item: Item, kind: "song" | "stack") {
+  for (const url of routes(item, kind)) if (!await pageReady(url, pageVersion(item))) return false;
+  return true;
+}
+export async function engineReady() {
+  return (await Promise.all(engine.map(url => assetReady(url, BUILD)))).every(Boolean);
+}
+export const homeReady = () => pageReady("/", BUILD);
+export const categoryVersion = (c: SongCategory, songs: Item[]) =>
+  sha256(new TextEncoder().encode(JSON.stringify([BUILD, c.name, songs.filter(s => s.category === c.key)
+    .map(s => [s.id, s.revision || s.updatedAt]).sort()])).buffer);
+
+async function network(url: string, rsc = false) {
+  const res = await fetch(url, {
+    headers: { "X-Notes-Refresh": "1", ...(rsc ? { RSC: "1" } : {}) },
+    cache: "no-store", redirect: "error", priority: "low", signal: AbortSignal.timeout(30000),
+  });
+  if (res.status !== 200 || res.redirected) throw Error("Не удалось обновить " + url);
+  return res;
+}
+async function sha256(data: ArrayBuffer) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  return Array.from(hash, b => b.toString(16).padStart(2, "0")).join("");
+}
+function stamped(bytes: ArrayBuffer, res: Response, version: string) {
+  const headers = new Headers(res.headers);
+  for (const key of ["vary", "content-encoding", "content-length"]) headers.delete(key);
+  headers.set(STAMP, version);
+  return new Response(bytes, { headers });
+}
+
+async function ensureAsset(url: string, version: string, hash?: string) {
+  const name = bucket(url);
+  const cache = await caches.open(name);
+  const hit = await cache.match(url, options);
+  if (hit && hit.headers.get(STAMP) === version) return;
+  // Первая установка обновления поверх старого кэша: проверяем байты
+  // на устройстве, не скачивая библиотеку второй раз.
+  if (hit && hash && !hit.headers.has(STAMP)) {
+    const bytes = await hit.arrayBuffer();
+    if (await sha256(bytes) === hash) {
+      await cache.put(url, stamped(bytes, hit, version));
+      return;
+    }
+  }
+  const res = await network(url);
+  const bytes = await res.arrayBuffer();
+  const head = new TextDecoder().decode(bytes.slice(0, 1024));
+  if (!bytes.byteLength || /^\s*<(?:html|!doctype)/i.test(head) ||
+      (/\.pdf$/i.test(url) && !head.includes("%PDF-")) ||
+      (hash && await sha256(bytes) !== hash)) throw Error("Файл не прошёл проверку " + url);
+  // Cache.put заменяет запись только после чтения всего тела. Никакого
+  // delete перед fetch: обрыв сети или нехватка памяти оставит старую копию.
+  await cache.put(url, stamped(bytes, res, version));
+  if (name === "uploads-cache") forgetPdf(url);
+}
+
+async function ensurePage(url: string, version: string) {
+  if (await pageReady(url, version)) return;
+  const responses = await Promise.all(pageBuckets.map(async (name, i) => {
+    const res = await network(url, i === 1);
+    const type = res.headers.get("content-type") || "";
+    const bytes = await res.arrayBuffer();
+    if (!bytes.byteLength || !type.includes(i ? "text/x-component" : "text/html"))
+      throw Error("Неверный формат страницы " + url);
+    return { name, response: stamped(bytes, res, version) };
+  }));
+  for (const { name, response } of responses) {
+    const cache = await caches.open(name);
+    // Повторяем заголовки старого ключа (Vary: RSC и т.п.), чтобы put
+    // заменил его, а не оставил перед новой версией вторую запись.
+    const [existing] = await cache.keys(url, { ignoreVary: true });
+    await cache.put(existing || url, response);
+    // Удаляем устаревшие варианты Next с ?_rsc, сохраняя канонический URL.
+    const keys = await cache.keys(url, options);
+    for (const req of keys) if (new URL(req.url).search) await cache.delete(req, { ignoreVary: true });
+  }
+}
+
+async function batched<T>(items: T[], work: (item: T) => Promise<void>, limit = 3) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(items.length, limit) }, async () => {
+    while (next < items.length) await work(items[next++]);
+  }));
+}
+export async function mapLimited<T, R>(items: T[], fn: (item: T) => Promise<R>) {
+  const result = new Array<R>(items.length);
+  await batched(items.map((_, i) => i), async i => { result[i] = await fn(items[i]); }, 6);
+  return result;
+}
+
+let lastSuccess = 0;
+export const recentlySynced = () => Date.now() - lastSuccess < 150000;
+async function sync(report: Progress) {
+  const base = getBackendBaseUrl();
+  const [scores, programs, categoriesOk] = await Promise.all([
+    catalog(base, "song"), catalog(base, "stack"), fetchCategories(),
+  ]);
+  if (base !== getBackendBaseUrl() || scores.local !== programs.local) throw Error("Смена сервера");
+  const prior = snapshot();
+  const index = loadIndex();
+  const removed = new Set(index.removed);
+  for (const stack of prior.stacks) index.stackFiles[stack.id] ??= stack.files || [];
+  const songs = merge(scores, prior.songs, "song", removed);
+  // Отставшая плата может вернуть старый состав с уже удалённой нотой.
+  programs.docs = programs.docs.filter(row =>
+    !row.songs?.some((entry: Row) => removed.has("song/" + entry?._id)));
+  const stacks = merge(programs, prior.stacks, "stack", removed);
+  const categories = getCategories();
+  index.removed = Array.from(removed);
+  for (const s of prior.songs) if (s.filename && !index.filenames[s.id]) index.filenames[s.id] = s.filename;
+  const garbage = new Set(index.garbage);
+  for (const key of Array.from(removed)) {
+    const [kind, id] = key.split("/");
+    if (kind === "stack") delete index.stackFiles[id];
+    if (kind === "song" && index.filenames[id]) {
+      garbage.add(getUploadPath(index.filenames[id]));
+      delete index.filenames[id];
+    }
+  }
+  if (categoriesOk && !scores.local) {
+    for (const c of index.categories) {
+      if (!categories.some(n => n.key === c.key)) garbage.add("/playlist/" + c.key);
+      if (c.image && !categories.some(n => n.image === c.image)) garbage.add(c.image);
+    }
+    index.categories = categories;
+  }
+  const stored = saveLists(songs.accepted, stacks.accepted, removed);
+  if (scores.legacy || programs.legacy || typeof caches === "undefined" ||
+      !navigator.serviceWorker?.controller) return false;
+  index.garbage = Array.from(garbage);
+  write(INDEX, index);
+  write(SNAPSHOT, { songs: songs.items, stacks: stacks.items });
+  lastSuccess = Date.now();
+
+  let failed = !stored || !categoriesOk || songs.accepted.length !== songs.items.length ||
+    stacks.accepted.length !== stacks.items.length;
+  // После первой установки запрос сессии часто проходит до активации SW.
+  // Обновление выполняется обычным маршрутом NextAuth с его сроком действия.
+  void fetch("/api/auth/session", { cache: "no-store" }).catch(() => {});
+  const liveSongs = new Set(songs.accepted.map(r => r._id));
+  const liveStacks = new Set(stacks.accepted.map(r => r._id));
+  const jobs: (() => Promise<void>)[] = [];
+  const files = new Map<string, () => Promise<void>>();
+  const unavailable = new Set<string>();
+  for (const song of songs.items) {
+    if (!liveSongs.has(song.id)) continue;
+    const { filename, fileHash } = song;
+    if (!filename || !fileHash) {
+      if (filename) unavailable.add(filename);
+      failed = true;
+      continue;
+    }
+    const url = getUploadPath(filename);
+    files.set(url, async () => {
+      try { await ensureAsset(url, fileHash, fileHash); }
+      catch (err) { unavailable.add(filename); throw err; }
+    });
+  }
+  for (const url of engine) files.set(url, () => ensureAsset(url, BUILD));
+  for (const item of stacks.items) for (const url of item.meals || [])
+    files.set(url, () => ensureAsset(url, BUILD));
+  for (const {image} of categories) if (image && /^\/(uploads|songs)\//.test(image) && !files.has(image))
+    files.set(image, () => ensureAsset(image, image.startsWith("/uploads/") ? "image" : BUILD));
+
+  // Удаление выполняем только по серверной отметке, в том числе после
+  // переподключения или долгого отсутствия. Изменения из очереди ждут сервера.
+  const deletedPaths = new Set<string>();
+  for (const key of Array.from(removed)) {
+    const [kind, id] = key.split("/");
+    for (const url of routes({ id, title: "", updatedAt: 0 }, kind as "song" | "stack")) deletedPaths.add(url);
+  }
+  if (deletedPaths.size) for (const name of pageBuckets) {
+    const cache = await caches.open(name);
+    for (const req of await cache.keys()) {
+      if (deletedPaths.has(new URL(req.url).pathname)) await cache.delete(req, options);
+    }
+  }
+
+  jobs.push(() => ensurePage("/", BUILD));
+  for (const song of songs.items) {
+    if (!liveSongs.has(song.id)) continue;
+    jobs.push(async () => {
+      if (!song.filename || unavailable.has(song.filename)) return;
+      for (const url of routes(song, "song")) await ensurePage(url, pageVersion(song));
+      const old = index.filenames[song.id];
+      if (old && old !== song.filename) garbage.add(getUploadPath(old));
+      index.filenames[song.id] = song.filename;
+    });
+  }
+  for (const stack of stacks.items) if (liveStacks.has(stack.id)) jobs.push(async () => {
+    if (stack.files?.some(f => unavailable.has(f))) return;
+    for (const url of routes(stack, "stack")) await ensurePage(url, pageVersion(stack));
+    // Сохраняем зависимости последней рабочей программы даже при нескольких
+    // неудачных попытках подряд и перезапусках между ними.
+    index.stackFiles[stack.id] = stack.files || [];
+  });
+  for (const c of categories) if (categoriesOk) jobs.push(async () => {
+    if (scores.docs.some(s => s.category === c.key && removed.has("song/" + s._id))) return;
+    if (songs.items.some(s => s.category === c.key && !liveSongs.has(s.id))) return;
+    await ensurePage("/playlist/" + c.key, await categoryVersion(c, songs.items));
+  });
+
+  let done = 0;
+  const total = jobs.length + files.size;
+  const execute = async (job: () => Promise<void>) => {
+    try { await job(); } catch (e) { failed = true; console.warn("[Кэш]", e); }
+    report(++done, total);
+  };
+  await batched(Array.from(files.values()), execute);
+  await batched(jobs, execute);
+
+  const keep = new Set(Object.values(index.filenames).map(getUploadPath));
+  for (const c of categories) { keep.add(c.image); keep.add("/playlist/" + c.key); }
+  for (const stack of stacks.items) for (const file of stack.files || []) keep.add(getUploadPath(file));
+  for (const list of Object.values(index.stackFiles)) for (const file of list) keep.add(getUploadPath(file));
+  for (const url of Array.from(files.keys())) keep.add(url);
+  index.garbage = Array.from(garbage);
+  write(INDEX, index);
+  for (const url of Array.from(garbage)) {
+    if (keep.has(url) || !/^\/(playlist|songs|uploads)\//.test(url)) continue;
+    if (url.startsWith("/playlist/")) {
+      for (const name of pageBuckets) await (await caches.open(name)).delete(url, options);
+    } else {
+      await (await caches.open(bucket(url))).delete(url, options);
+      forgetPdf(url);
+    }
+    garbage.delete(url);
+  }
+  index.garbage = Array.from(garbage);
+  write(INDEX, index);
+  return !failed;
+}
+
+let current: Promise<boolean> | undefined;
+export function syncLibrary(report: Progress = () => {}) {
+  if (current) return current;
+  const run = () => sync(report);
+  const job = navigator.locks ? navigator.locks.request("notes-library", run) : run();
+  current = job.catch(e => {
+    lastSuccess = 0;
+    console.warn("[Кэш] Проверка не завершена", e);
+    return false;
+  }).finally(() => { current = undefined; });
+  return current;
+}

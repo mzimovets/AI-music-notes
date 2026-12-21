@@ -16,7 +16,7 @@ import { StackCard } from "./home/StackCard";
 import { DownArrIcon } from "@/components/icons/DownArrIcon";
 import { Search } from "./home/search/Search";
 import { useSession } from "next-auth/react";
-import { getBackendBaseUrl } from "@/lib/client-url";
+import { cachedLists, syncLibrary } from "@/lib/library-cache";
 import { socket } from "@/lib/socket";
 import { CacheStats } from "@/components/CacheStats";
 import { CacheReadiness } from "@/components/CacheReadiness";
@@ -49,7 +49,6 @@ export default function Home() {
   }, [session?.user?.role]);
   const isRegent = cachedRegent || session?.user?.role === "регент";
 
-  const [isLoading, setIsLoading] = useState(false);
   const [isEditingCategories, setIsEditingCategories] = useState(false);
 
   // Сколько песен в каждой категории — модалка по этому числу решает,
@@ -148,67 +147,15 @@ export default function Home() {
   }, [showStacks, session?.user?.name]);
 
   useEffect(() => {
-    const backUrl = getBackendBaseUrl();
-
-    const SONGS_OFFLINE_KEY = "offline-songs-v1";
-    const STACKS_OFFLINE_KEY = "offline-stacks-v1";
-
-    const fetchAllSongs = async () => {
-      setIsLoading(true);
-      try {
-        const response = await fetch(`${backUrl}/songs`, { signal: AbortSignal.timeout(5000) });
-        const data = await response.json();
-
-        if (data.status === "ok" && data.docs) {
-          const songs = data.docs
-            .filter((song) => song.docType === "song")
-            .map((song) => ({
-              _id: song._id,
-              name: song.doc?.name || song.name || "",
-              author: song.doc?.author || song.author || "",
-              authorLyrics: song.doc?.authorLyrics || song.authorLyrics || "",
-              authorArrange:
-                song.doc?.authorArrange || song.authorArrange || "",
-              category: song.doc?.category || song.category || "",
-              file: song.doc?.file || song.file || {},
-            }))
-            .sort((a, b) => a.name.localeCompare(b.name, "ru"));
-
-          setAllSongs(songs);
-          // Сохраняем для офлайн-режима
-          try { localStorage.setItem(SONGS_OFFLINE_KEY, JSON.stringify(songs)); } catch {}
-        }
-      } catch {
-        // Офлайн — загружаем из кеша
-        try {
-          const cached = localStorage.getItem(SONGS_OFFLINE_KEY);
-          if (cached) setAllSongs(JSON.parse(cached));
-        } catch {}
-      } finally {
-        setIsLoading(false);
-      }
+    const refreshLists = () => {
+      const lists = cachedLists();
+      setAllSongs(lists.songs as any);
+      setStacks(lists.stacks as any);
     };
-
-    const fetchAllStacks = async () => {
-      try {
-        const response = await fetch(`${backUrl}/stacks`, { signal: AbortSignal.timeout(5000) });
-        const data = await response.json();
-
-        if (data.status === "ok" && data.docs) {
-          setStacks(data.docs);
-          try { localStorage.setItem(STACKS_OFFLINE_KEY, JSON.stringify(data.docs)); } catch {}
-        }
-      } catch {
-        // Офлайн — загружаем из кеша
-        try {
-          const cached = localStorage.getItem(STACKS_OFFLINE_KEY);
-          if (cached) setStacks(JSON.parse(cached));
-        } catch {}
-      }
-    };
-
-    fetchAllSongs();
-    fetchAllStacks();
+    refreshLists();
+    window.addEventListener("library-lists", refreshLists);
+    // В браузере без Service Worker всё равно нужен живой каталог.
+    if (!("serviceWorker" in navigator)) void syncLibrary();
 
     const handleVisibilityChanged = ({
       stackId,
@@ -244,16 +191,9 @@ export default function Home() {
 
     socket.on("stack-visibility-changed", handleVisibilityChanged);
 
-    // После синхронизации БД обновляем данные
-    const handleDbSync = () => {
-      fetchAllSongs();
-      fetchAllStacks();
-    };
-    window.addEventListener("db-sync-complete", handleDbSync);
-
     return () => {
       socket.off("stack-visibility-changed", handleVisibilityChanged);
-      window.removeEventListener("db-sync-complete", handleDbSync);
+      window.removeEventListener("library-lists", refreshLists);
     };
   }, []);
 

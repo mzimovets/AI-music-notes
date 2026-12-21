@@ -52,8 +52,9 @@ export const fetchCategories = async () => {
       signal: AbortSignal.timeout(5000),
     });
     const data = await res.json();
-    if (data.status === "ok" && Array.isArray(data.items)) {
+    if (res.ok && data.status === "ok" && Array.isArray(data.items)) {
       publish(data.items);
+      return true;
     }
   } catch {
     // Офлайн — остаёмся на кэше, он уже загружен при инициализации
@@ -71,5 +72,6 @@ export const saveCategories = async (items: SongCategory[]) => {
     throw new Error(data.message || "Не удалось сохранить категории");
   }
   publish(data.items);
+  window.dispatchEvent(new CustomEvent("sw-sync-needed"));
   return data.items as SongCategory[];
 };

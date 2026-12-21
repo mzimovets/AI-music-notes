@@ -103,7 +103,7 @@ import ProgramDownload from "./ProgramDownload";
 import { SidebarButton } from "@/app/stackView/[id]/components/SidebarButton";
 import { useParams } from "next/navigation";
 import { socket } from "@/lib/socket";
-import { getBackendBaseUrl } from "@/lib/client-url";
+import { cachedLists } from "@/lib/library-cache";
 import { AiRecommendContent } from "./AiRecommend";
 // Removed unused import: DownloadIcon
 
@@ -186,41 +186,11 @@ export const Sidebar2 = ({ onPreview, forceVisible = true }: { onPreview: (song:
 
   const programRef = useRef<{ handleDownload: () => void }>(null);
 
-  // TODO: выенсти
-  const getSongs = async () => {
-    try {
-      const response = await fetch(`${getBackendBaseUrl()}/songs`, {
-        signal: AbortSignal.timeout(5000),
-      });
-      const data = await response.json();
-      setSongsList(data.docs || []);
-      // Свой ключ, а не offline-songs-v1: тот хранит уже приведённый к
-      // плоскому виду список для главной страницы, а здесь сырые документы
-      // с сервера — разный формат под одним ключом испортил бы оба кэша
-      try {
-        localStorage.setItem("offline-songs-raw-v1", JSON.stringify(data.docs || []));
-      } catch {}
-    } catch (e) {
-      console.error(e);
-      // Без этой подстраховки список для добавления в программу оставался
-      // пустым при любой заминке с сетью — даже если ноты уже когда-то
-      // были получены и лежат локально
-      try {
-        const cached = localStorage.getItem("offline-songs-raw-v1");
-        if (cached) setSongsList(JSON.parse(cached));
-      } catch {}
-    }
-  };
-
   useEffect(() => {
-    getSongs();
-  }, []);
-
-  // Обновляем список при добавлении новой песни через навбар
-  useEffect(() => {
-    const handler = () => getSongs();
-    window.addEventListener("sw-sync-needed", handler);
-    return () => window.removeEventListener("sw-sync-needed", handler);
+    const reload = () => setSongsList(cachedLists().songs as any);
+    reload();
+    window.addEventListener("library-lists", reload);
+    return () => window.removeEventListener("library-lists", reload);
   }, []);
 
   // TODO: выенсти
