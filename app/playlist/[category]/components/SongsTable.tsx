@@ -3,11 +3,12 @@
 import { Pagination } from "@heroui/react";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ServerSong } from "@/lib/types";
 import { usePlaylistContext } from "../PlaylistContextProvider";
 import { SongActions, useSongActions } from "./useTableCell";
-import { AddToStack } from "./AddToStack";
+import { createPortal } from "react-dom";
+import { AddToStack, type AddedSong } from "./AddToStack";
 
 const BATCH = 32;
 const byName = new Intl.Collator("ru", { sensitivity: "base" });
@@ -18,20 +19,20 @@ const SongRow = memo(function SongRow({ song, handlers }: {
   handlers?: ReturnType<typeof useSongActions>["handlers"];
 }) {
   return (
-    <tr className="flex flex-col gap-1 rounded-2xl bg-white px-4 py-3 shadow-sm md:table-row md:h-[52px] md:even:bg-[#FBF8F5] md:shadow-none">
+    <tr className="flex flex-col gap-1 rounded-2xl bg-white px-4 py-3 shadow-sm md:table-row md:h-[52px] md:even:bg-default-100 md:shadow-none">
       <td className="md:pl-4 md:pr-2">
         <Link prefetch={false} href={`/song/${song._id}`}
-          className="block break-words py-1 text-[15px] leading-5 text-[#433328] hover:underline">
+          className="block break-words py-1 text-sm leading-5 text-foreground hover:underline">
           {song.name}
         </Link>
       </td>
-      <td className="text-sm text-[#786657] md:px-2 md:text-center">
+      <td className="text-sm text-default-600 md:px-2 md:text-center">
         <Link prefetch={false} href={`/song/${song._id}`} className="block break-words py-1">
           {song.author || "—"}
         </Link>
       </td>
       {handlers && (
-        <td className="mt-1 border-t border-[#EEE6DE] pt-1 md:mt-0 md:border-0 md:pr-3 md:pt-0">
+        <td className="mt-1 border-t border-default-100 pt-1 md:mt-0 md:border-0 md:pr-3 md:pt-0">
           <SongActions song={song} handlers={handlers} />
         </td>
       )}
@@ -45,7 +46,18 @@ export const SongsTable = () => {
   const { songsResponse, searchValue, view } = usePlaylistContext();
   const list = view.mode === "list";
   const [selected, setSelected] = useState<ServerSong | null>(null);
-  const { PrintElement, handlers } = useSongActions(setSelected);
+  const [notice, setNotice] = useState<AddedSong | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 3600);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  const openPicker = useCallback((song: ServerSong) => {
+    setNotice(null);
+    setSelected(song);
+  }, []);
+  const { PrintElement, handlers } = useSongActions(openPicker);
   const sorted = useMemo(() => [...songsResponse.docs].sort((a, b) =>
     byName.compare(a.name || "", b.name || "")), [songsResponse.docs]);
   const query = normalize(searchValue).trim();
@@ -64,7 +76,7 @@ export const SongsTable = () => {
     if (!container) return;
     const measure = () => {
       const top = container.getBoundingClientRect().top + window.scrollY;
-      const available = window.innerHeight - top - 80;
+      const available = window.innerHeight - top - 96;
       const rows = window.innerWidth < 768
         ? Math.max(4, Math.floor(available / (isRegent ? 140 : 90)))
         : Math.max(1, Math.floor((available - 44) / 52));
@@ -128,10 +140,10 @@ export const SongsTable = () => {
 
   return (
     <div ref={containerRef} className="w-full min-w-0">
-      <div className="md:overflow-hidden md:rounded-2xl md:bg-white md:shadow-sm">
-        <table aria-label="Песни категории" className="input-header block w-full table-fixed md:table">
+      <div className="md:overflow-hidden md:rounded-large md:bg-content1 md:p-3 md:shadow-small">
+        <table aria-label="Песни категории" className="input-header block w-full table-fixed md:table md:[&_tr>*:first-child]:rounded-l-lg md:[&_tr>*:last-child]:rounded-r-lg md:border-separate md:border-spacing-0">
           <thead className="sr-only md:not-sr-only md:table-header-group">
-            <tr className="h-11 bg-[#F0EAE4] text-xs font-semibold tracking-wide text-[#765B44]">
+            <tr className="h-10 bg-default-100 card-header text-tiny text-default-500">
               <th scope="col" className="pl-4 text-left">НАЗВАНИЕ</th>
               <th scope="col" className="w-[30%] text-center">АВТОР</th>
               {isRegent && <th scope="col" className="w-[200px] text-center">ДЕЙСТВИЯ</th>}
@@ -153,7 +165,23 @@ export const SongsTable = () => {
         onClick={() => setLimit(n => n + BATCH)}>Показать ещё</button>}
       {pagination && <div className="mt-2 flex justify-center">{pagination}</div>}
       {isRegent && PrintElement}
-      {isRegent && selected && <AddToStack song={selected} onClose={() => setSelected(null)} />}
+      {isRegent && selected && <AddToStack song={selected} onClose={() => setSelected(null)} onAdded={setNotice} />}
+      {isRegent && notice && !selected && createPortal(
+        <div className="pointer-events-none fixed inset-x-0 top-[max(5rem,env(safe-area-inset-top))] z-[10000] flex justify-center px-4">
+          <div role="status" aria-live="polite" className="input-header flex w-full max-w-md items-center gap-3 rounded-2xl border border-[#BD9673]/40 bg-white px-4 py-3 shadow-xl">
+            <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white shadow-md">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="card-header text-[#7D5E42]">{notice.created ? "Стопка создана" : "Песня добавлена"}</p>
+              <p className="break-words text-sm text-default-600">«{notice.name}» в стопке «{notice.stack}»</p>
+            </div>
+            <button type="button" className="pointer-events-auto size-9 rounded-full text-xl text-default-500 hover:bg-default-100"
+              aria-label="Закрыть уведомление" onClick={() => setNotice(null)}>×</button>
+          </div>
+        </div>, document.body
+      )}
     </div>
   );
 };

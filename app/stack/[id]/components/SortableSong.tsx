@@ -38,7 +38,7 @@ export const SortableSong: React.FC<SortableSongProps> = ({
   isActive = false,
 }) => {
   const { data: session } = useSession();
-  const isRegent = session?.user?.role === "регент";
+  const isRegent = (session?.user as { role?: string })?.role === "регент";
 
   const {
     attributes,
@@ -47,10 +47,10 @@ export const SortableSong: React.FC<SortableSongProps> = ({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: song.instanceId });
+  } = useSortable({ id: song.instanceId, disabled: !isRegent });
 
   const style: React.CSSProperties = {
-    transform: CSS.Transform.toString(transform),
+    transform: CSS.Translate.toString(transform),
     transition,
     zIndex: isDragging ? 100 : 1,
     position: "relative",
@@ -60,13 +60,13 @@ export const SortableSong: React.FC<SortableSongProps> = ({
     <div ref={setNodeRef} style={style} {...(isActive ? { "data-active-row": true } : {})}>
       <Card
         className={`p-3 mb-2 flex-row items-center justify-between gap-4 transition-all duration-200 ${
-          isDragging ? "shadow-xl opacity-50" : "shadow-sm hover:shadow-md hover:scale-[1.02]"
+          isDragging ? "shadow-xl opacity-85 ring-2 ring-[#BD9673]" : "shadow-sm hover:shadow-md hover:scale-[1.02]"
         } ${isActive ? ACTIVE_ROW_CARD : ""} cursor-pointer`}
       >
       <Button
               className="w-full bg-transparent"
               onPress={() => {
-                onClick();
+                onClick?.();
               }}
             >
         <div className="flex flex-col overflow-hidden w-full">
@@ -114,7 +114,8 @@ export const SortableSong: React.FC<SortableSongProps> = ({
               <div
                 {...attributes}
                 {...listeners}
-                className={`touch-none select-none cursor-grab active:cursor-grabbing p-1 ${isActive ? "text-white/70 hover:text-white" : "text-default-400 hover:text-default-600"}`}
+                aria-label={`Перетащить — ${song.name}`}
+                className={`touch-none select-none cursor-grab active:cursor-grabbing p-2 -mr-1 ${isActive ? "text-white/70 hover:text-white" : "text-default-400 hover:text-default-600"}`}
               >
                 <DragIcon />
               </div>

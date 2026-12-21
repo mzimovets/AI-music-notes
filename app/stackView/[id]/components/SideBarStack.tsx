@@ -76,27 +76,8 @@ import {
 import { Select, SelectItem } from "@heroui/react";
 import { Input } from "@heroui/input";
 import { SearchIcon } from "@/components/icons";
-import { SortableSong, ACTIVE_ROW_CARD, ACTIVE_ROW_TEXT } from "@/app/stack/[id]/components/SortableSong";
-
-// DND Kit
-import {
-  DndContext,
-  closestCenter,
-  PointerSensor,
-  useSensor,
-  useSensors,
-} from "@dnd-kit/core";
-import {
-  arrayMove,
-  SortableContext,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import {
-  restrictToVerticalAxis,
-  restrictToWindowEdges,
-  restrictToParentElement,
-} from "@dnd-kit/modifiers";
-// Removed unused imports: CSS, TrashBinIcon, EmptyIcon, EyePreviewButton, EyeIcon
+import { ACTIVE_ROW_CARD, ACTIVE_ROW_TEXT } from "@/app/stack/[id]/components/SortableSong";
+import { StackSongList } from "@/app/stack/[id]/components/StackSongList";
 import { StackIcon } from "@/components/icons/StackIcon";
 import { ListIcon } from "@/app/stack/[id]/components/icons/ListIcon";
 // import { EmptyIcon } from "../../../components/icons/EmptyIcon";
@@ -288,10 +269,6 @@ export const SideBarStack = ({
   }, [isRegent, mealType, programSelected, stackId, stackSongs]);
 
   const searchRef = useRef(null);
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
-  );
-
   const programRef = useRef<{ handleDownload: () => void }>(null);
 
   // TODO: выенсти
@@ -364,42 +341,6 @@ export const SideBarStack = ({
       setReserveAutoDisabled(false);
     }
   }, [stackSongs, programSelected, reserveAutoDisabled]);
-
-  // Новый handleDragEnd для двух SortableContext
-  const handleDragEnd = (event) => {
-    const { active, over } = event;
-    if (!over) return;
-
-    const activeSong = stackSongs.find((s) => s.instanceId === active.id);
-    if (!activeSong) return;
-
-    const overSong = stackSongs.find((s) => s.instanceId === over.id);
-
-    // Перемещение внутри основной стопки
-    if (!activeSong.isReserve && overSong && !overSong.isReserve) {
-      const mainSongs = stackSongs.filter((s) => !s.isReserve);
-      const oldIndex = mainSongs.findIndex((s) => s.instanceId === active.id);
-      const newIndex = mainSongs.findIndex((s) => s.instanceId === over.id);
-      if (oldIndex === -1 || newIndex === -1) return;
-      const moved = arrayMove(mainSongs, oldIndex, newIndex);
-      const reserveSongs = stackSongs.filter((s) => s.isReserve);
-      setStackSongs([...moved, ...reserveSongs]);
-      return;
-    }
-    // Перемещение внутри резерва
-    if (activeSong.isReserve && overSong && overSong.isReserve) {
-      const reserveSongs = stackSongs.filter((s) => s.isReserve);
-      const oldIndex = reserveSongs.findIndex(
-        (s) => s.instanceId === active.id,
-      );
-      const newIndex = reserveSongs.findIndex((s) => s.instanceId === over.id);
-      if (oldIndex === -1 || newIndex === -1) return;
-      const moved = arrayMove(reserveSongs, oldIndex, newIndex);
-      const mainSongs = stackSongs.filter((s) => !s.isReserve);
-      setStackSongs([...mainSongs, ...moved]);
-      return;
-    }
-  };
 
   const filteredSongs = songslist?.filter((song) => {
     const search = searchValue.toLowerCase();
@@ -989,192 +930,69 @@ export const SideBarStack = ({
                           className="mt-1"
                           style={{ borderColor: "#BD9673" }}
                         />
-                        {/* {stackSongs.some((s) => !s.isReserve) && (
-                          
-                        )} */}
-                        <div className="flex-1 relative min-h-0 mt-2">
-                          <ScrollShadow
-                            hideScrollBar
-                            className="absolute inset-0 px-1"
-                            size={40}
-                            /**
-                             * Притяжение к границе резерва: список листается
-                             * свободно, но если жест закончился рядом с
-                             * заголовком «Резерв», прокрутка встаёт ровно на
-                             * него — сразу видно, где кончилась программа.
-                             * Именно proximity, а не mandatory: mandatory
-                             * тянул бы к этой точке откуда угодно, и мимо
-                             * резерва стало бы не пролистать
-                             */
-                            style={{ scrollSnapType: "y proximity", scrollPaddingTop: 8 }}
-                          >
-                            <div className="flex items-center my-3 select-none">
-                              <div className="flex-1 h-px bg-gradient-to-l from-[#7D5E42]/50 to-transparent" />
-                              <button
-                                onClick={() => handleSongClick(`program`)}
-                                className="cursor-pointer px-3 py-1 text-xs lg:text-sm input-header uppercase tracking-wider font-bold text-[#7D5E42] bg-white/20 rounded-md"
-                              >
-                                Программа
-                              </button>
-                              <div className="flex-1 h-px bg-gradient-to-r from-[#7D5E42]/50 to-transparent" />
-                            </div>
-                            <DndContext
-                              sensors={sensors}
-                              collisionDetection={closestCenter}
-                              onDragEnd={handleDragEnd}
-                              modifiers={[
-                                restrictToVerticalAxis,
-                                restrictToWindowEdges,
-                                restrictToParentElement,
-                              ]}
+                        <StackSongList
+                          songs={stackSongs}
+                          setSongs={setStackSongs}
+                          setProgramSelected={setProgramSelected}
+                          onPreview={onPreview}
+                          onNavigate={handleSongClick}
+                          isActiveRow={isActiveRow}
+                          mainPages={mainSongPages}
+                          reservePages={reserveSongPages}
+                          mealStart={programSelected.includes("Трапеза") && (
+                            <div
+                              {...(isActiveRow("trapeza-start") ? { "data-active-row": true } : {})}
+                              className={`touch-none select-none w-[85%] ml-auto p-3 shadow-sm rounded-xl mt-1 cursor-pointer transition-all duration-200 hover:shadow-md hover:scale-[1.02] ${isActiveRow("trapeza-start") ? ACTIVE_ROW_CARD : "bg-white border border-default-200"} ${session?.user?.role === "регент" ? "flex flex-col gap-2 mb-3 min-h-[100px] items-start" : "mb-2"}`}
+                              onClick={() =>
+                                handleSongClick(
+                                  `meal_start`,
+                                  trapezaStartPage,
+                                )
+                              }
                             >
-                              {/* Основная стопка */}
-                              <SortableContext
-                                items={stackSongs
-                                  .filter((s) => !s.isReserve)
-                                  .map((s) => s.instanceId)}
-                                strategy={verticalListSortingStrategy}
-                              >
-                                <div id="main-drop" className="mb-4">
-                                  {programSelected.includes("Трапеза") && (
-                                    <div
-                                      {...(isActiveRow("trapeza-start") ? { "data-active-row": true } : {})}
-                                      className={`touch-none select-none w-[85%] ml-auto p-3 shadow-sm rounded-xl mt-1 cursor-pointer transition-all duration-200 hover:shadow-md hover:scale-[1.02] ${isActiveRow("trapeza-start") ? ACTIVE_ROW_CARD : "bg-white border border-default-200"} ${session?.user?.role === "регент" ? "flex flex-col gap-2 mb-3 min-h-[100px] items-start" : "mb-2"}`}
-                                      onClick={() =>
-                                        handleSongClick(
-                                          `meal_start`,
-                                          trapezaStartPage,
-                                        )
-                                      }
-                                    >
-                                      <p className={`text-sm lg:text-base input-header m-0 text-left ${isActiveRow("trapeza-start") ? ACTIVE_ROW_TEXT : ""}`}>
-                                        Трапеза (начало)
-                                      </p>
-                                      {session?.user?.role === "регент" && (
-                                        <Select
-                                          className="max-w-xs pointer-events-auto input-header"
-                                          placeholder="Выберите вариант"
-                                          selectedKeys={
-                                            mealType ? [mealType] : []
-                                          }
-                                          onSelectionChange={(keys) => {
-                                            const value = Array.from(
-                                              keys,
-                                            )[0] as string;
-                                            setMealType(value);
-                                          }}
-                                        >
-                                          {holidays.map((holiday) => (
-                                            <SelectItem key={holiday.key} className="input-header">
-                                              {holiday.label}
-                                            </SelectItem>
-                                          ))}
-                                        </Select>
-                                      )}
-                                    </div>
-                                  )}
-                                  {stackSongs
-                                    .filter((s) => !s.isReserve)
-                                    .map((song, index) => (
-                                      <SortableSong
-                                        key={song.instanceId}
-                                        song={song}
-                                        index={index}
-                                        onClick={() => {
-                                          handleSongClick(
-                                            `${song._id}_${index}`,
-                                            mainSongPages?.[index],
-                                          );
-                                        }}
-                                        onPreview={onPreview}
-                                        isActive={isActiveRow("main", index)}
-                                        onRemove={(id) =>
-                                          setStackSongs((prev) =>
-                                            prev.filter(
-                                              (s) => s.instanceId !== id,
-                                            ),
-                                          )
-                                        }
-                                      />
-                                    ))}
-                                  {programSelected.includes("Трапеза") && (
-                                    <div
-                                      {...(isActiveRow("trapeza-end") ? { "data-active-row": true } : {})}
-                                      className={`touch-none select-none w-[85%] ml-auto p-3 mt-1 mb-1 shadow-sm rounded-xl items-start cursor-pointer transition-all duration-200 hover:shadow-md hover:scale-[1.02] ${isActiveRow("trapeza-end") ? ACTIVE_ROW_CARD : "bg-white border border-default-200"}`}
-                                      onClick={() =>
-                                        handleSongClick(
-                                          `meal_end`,
-                                          trapezaEndPage,
-                                        )
-                                      }
-                                    >
-                                      <p className={`text-sm lg:text-base input-header m-0 ${isActiveRow("trapeza-end") ? ACTIVE_ROW_TEXT : ""}`}>
-                                        Трапеза (конец)
-                                      </p>
-                                    </div>
-                                  )}
-                                </div>
-                              </SortableContext>
-                              {/* Резерв */}
-                              {stackSongs.some((s) => s.isReserve) && (
-                                <SortableContext
-                                  items={stackSongs
-                                    .filter((s) => s.isReserve)
-                                    .map((s) => s.instanceId)}
-                                  strategy={verticalListSortingStrategy}
+                              <p className={`text-sm lg:text-base input-header m-0 text-left ${isActiveRow("trapeza-start") ? ACTIVE_ROW_TEXT : ""}`}>
+                                Трапеза (начало)
+                              </p>
+                              {session?.user?.role === "регент" && (
+                                <Select
+                                  className="max-w-xs pointer-events-auto input-header"
+                                  placeholder="Выберите вариант"
+                                  selectedKeys={
+                                    mealType ? [mealType] : []
+                                  }
+                                  onSelectionChange={(keys) => {
+                                    const value = Array.from(
+                                      keys,
+                                    )[0] as string;
+                                    setMealType(value);
+                                  }}
                                 >
-                                  <div id="reserve-drop">
-                                    {/* Точка, на которой прокрутка встаёт
-                                        (см. scrollSnapType у ScrollShadow).
-                                        scrollSnapStop: always — чтобы сильный
-                                        мах не проносил список мимо резерва:
-                                        одно притяжение этого не держит, оно
-                                        лишь доводит, если жест кончился рядом */}
-                                    <div
-                                      className="flex items-center my-3 select-none"
-                                      style={{ scrollSnapAlign: "start", scrollSnapStop: "always" }}
-                                    >
-                                      <div className="flex-1 h-px bg-gradient-to-l from-[#7D5E42]/50 to-transparent" />
-                                      <button
-                                        onClick={() =>
-                                          handleSongClick(`reserve`)
-                                        }
-                                        className="cursor-pointer px-3 py-1 text-xs lg:text-sm input-header uppercase tracking-wider font-bold text-[#7D5E42] bg-white/20 rounded-md"
-                                      >
-                                        Резерв
-                                      </button>
-                                      <div className="flex-1 h-px bg-gradient-to-r from-[#7D5E42]/50 to-transparent" />
-                                    </div>
-                                    {stackSongs
-                                      .filter((s) => s.isReserve)
-                                      .map((song, index) => (
-                                        <SortableSong
-                                          key={song.instanceId}
-                                          song={song}
-                                          index={index}
-                                          onPreview={onPreview}
-                                          isActive={isActiveRow("reserve", index)}
-                                          onClick={() =>
-                                            handleSongClick(
-                                              `${song._id}_${index}_reserved`,
-                                              reserveSongPages?.[index],
-                                            )
-                                          }
-                                          onRemove={(id) =>
-                                            setStackSongs((prev) =>
-                                              prev.filter(
-                                                (s) => s.instanceId !== id,
-                                              ),
-                                            )
-                                          }
-                                        />
-                                      ))}
-                                  </div>
-                                </SortableContext>
+                                  {holidays.map((holiday) => (
+                                    <SelectItem key={holiday.key} className="input-header">
+                                      {holiday.label}
+                                    </SelectItem>
+                                  ))}
+                                </Select>
                               )}
-                            </DndContext>
-                          </ScrollShadow>
-                        </div>
+                            </div>
+                          )}
+                          mealEnd={programSelected.includes("Трапеза") && (
+                            <div
+                              {...(isActiveRow("trapeza-end") ? { "data-active-row": true } : {})}
+                              className={`touch-none select-none w-[85%] ml-auto p-3 mt-1 mb-1 shadow-sm rounded-xl items-start cursor-pointer transition-all duration-200 hover:shadow-md hover:scale-[1.02] ${isActiveRow("trapeza-end") ? ACTIVE_ROW_CARD : "bg-white border border-default-200"}`}
+                              onClick={() =>
+                                handleSongClick(
+                                  `meal_end`,
+                                  trapezaEndPage,
+                                )
+                              }
+                            >
+                              <p className={`text-sm lg:text-base input-header m-0 ${isActiveRow("trapeza-end") ? ACTIVE_ROW_TEXT : ""}`}>
+                                Трапеза (конец)
+                              </p>
+                            </div>
+                          )}
+                        />
                       </Card>
                     )}
                   </div>

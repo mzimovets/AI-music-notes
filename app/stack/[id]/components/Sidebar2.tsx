@@ -66,28 +66,7 @@ import {
 import { Select, SelectItem } from "@heroui/react";
 import { Input } from "@heroui/input";
 import { SearchIcon } from "@/components/icons";
-import { SortableSong } from "./SortableSong";
-
-// DND Kit
-import {
-  DndContext,
-  closestCenter,
-  MouseSensor,
-  TouchSensor,
-  useSensor,
-  useSensors,
-} from "@dnd-kit/core";
-import {
-  arrayMove,
-  SortableContext,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import {
-  restrictToVerticalAxis,
-  restrictToWindowEdges,
-  restrictToParentElement,
-} from "@dnd-kit/modifiers";
-// Removed unused imports: CSS, TrashBinIcon, EmptyIcon, EyePreviewButton, EyeIcon
+import { StackSongList } from "./StackSongList";
 import { StackIcon } from "@/components/icons/StackIcon";
 import { ListIcon } from "./icons/ListIcon";
 // import { EmptyIcon } from "../../../components/icons/EmptyIcon";
@@ -177,13 +156,6 @@ export const Sidebar2 = ({ onPreview, forceVisible = true }: { onPreview: (song:
   }, [mealType, programSelected, stackId, stackSongs]);
 
   const searchRef = useRef(null);
-  const sensors = useSensors(
-    // Мышь: 8px движения для активации — позволяет кликать без случайного драга
-    useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
-    // Тач: 250мс удержание + 5px допуск — позволяет скроллить без активации драга
-    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 5 } }),
-  );
-
   const programRef = useRef<{ handleDownload: () => void }>(null);
 
   useEffect(() => {
@@ -253,61 +225,6 @@ export const Sidebar2 = ({ onPreview, forceVisible = true }: { onPreview: (song:
       setReserveAutoDisabled(false);
     }
   }, [stackSongs, programSelected, reserveAutoDisabled]);
-
-  // Новый handleDragEnd для двух SortableContext
-  const handleDragEnd = (event) => {
-    const { active, over } = event;
-    if (!over) return;
-
-    const activeSong = stackSongs.find((s) => s.instanceId === active.id);
-    if (!activeSong) return;
-
-    // Для контейнеров (перетаскивание на div)
-    // Перемещение из основной в резерв
-    if (!activeSong.isReserve && over.id === "reserve-drop") {
-      setStackSongs((prev) =>
-        prev.map((s) =>
-          s.instanceId === active.id ? { ...s, isReserve: true } : s,
-        ),
-      );
-      return;
-    }
-    // Перемещение из резерва в основную
-    if (activeSong.isReserve && over.id === "main-drop") {
-      setStackSongs((prev) =>
-        prev.map((s) =>
-          s.instanceId === active.id ? { ...s, isReserve: false } : s,
-        ),
-      );
-      return;
-    }
-
-    const overSong = stackSongs.find((s) => s.instanceId === over.id);
-    // Перемещение внутри основной стопки
-    if (!activeSong.isReserve && overSong && !overSong.isReserve) {
-      const mainSongs = stackSongs.filter((s) => !s.isReserve);
-      const oldIndex = mainSongs.findIndex((s) => s.instanceId === active.id);
-      const newIndex = mainSongs.findIndex((s) => s.instanceId === over.id);
-      if (oldIndex === -1 || newIndex === -1) return;
-      const moved = arrayMove(mainSongs, oldIndex, newIndex);
-      const reserveSongs = stackSongs.filter((s) => s.isReserve);
-      setStackSongs([...moved, ...reserveSongs]);
-      return;
-    }
-    // Перемещение внутри резерва
-    if (activeSong.isReserve && overSong && overSong.isReserve) {
-      const reserveSongs = stackSongs.filter((s) => s.isReserve);
-      const oldIndex = reserveSongs.findIndex(
-        (s) => s.instanceId === active.id,
-      );
-      const newIndex = reserveSongs.findIndex((s) => s.instanceId === over.id);
-      if (oldIndex === -1 || newIndex === -1) return;
-      const moved = arrayMove(reserveSongs, oldIndex, newIndex);
-      const mainSongs = stackSongs.filter((s) => !s.isReserve);
-      setStackSongs([...mainSongs, ...moved]);
-      return;
-    }
-  };
 
   const filteredSongs = songslist?.filter((song) => {
     const search = searchValue.toLowerCase();
@@ -646,159 +563,56 @@ export const Sidebar2 = ({ onPreview, forceVisible = true }: { onPreview: (song:
                           className="mt-1"
                           style={{ borderColor: "#BD9673" }}
                         />
-                        {/* {stackSongs.some((s) => !s.isReserve) && (
-                          
-                        )} */}
-                        <div className="flex-1 relative min-h-0 mt-2">
-                          <ScrollShadow
-                            hideScrollBar
-                            className="absolute inset-0 px-1"
-                            size={40}
-                          >
-                            <div className="flex items-center my-3 select-none">
-                              <div className="flex-1 h-px bg-gradient-to-l from-[#7D5E42]/50 to-transparent" />
-                              <button
-                                onClick={() => handleSongClick(`program`)}
-                                className="cursor-pointer px-3 py-1 text-xs lg:text-sm input-header uppercase tracking-wider font-bold text-[#7D5E42] bg-white/20 rounded-md"
-                              >
-                                Программа
-                              </button>
-                              <div className="flex-1 h-px bg-gradient-to-r from-[#7D5E42]/50 to-transparent" />
-                            </div>
-                            <DndContext
-                              sensors={sensors}
-                              collisionDetection={closestCenter}
-                              onDragEnd={handleDragEnd}
-                              modifiers={[
-                                restrictToVerticalAxis,
-                                restrictToWindowEdges,
-                                restrictToParentElement,
-                              ]}
+                        <StackSongList
+                          songs={stackSongs}
+                          setSongs={setStackSongs}
+                          setProgramSelected={setProgramSelected}
+                          onPreview={onPreview}
+                          onNavigate={handleSongClick}
+                          mealStart={programSelected.includes("Трапеза") && (
+                            <div
+                              className="w-[85%] ml-auto p-3 flex flex-col gap-2 shadow-sm bg-white border border-default-200 rounded-xl mt-1 mb-3 min-h-[100px] items-start cursor-pointer transition-all duration-200 hover:shadow-md hover:scale-[1.02]"
+                              onClick={() =>
+                                handleSongClick(`meal_start`)
+                              }
                             >
-                              {/* Основная стопка */}
-                              <SortableContext
-                                items={stackSongs
-                                  .filter((s) => !s.isReserve)
-                                  .map((s) => s.instanceId)}
-                                strategy={verticalListSortingStrategy}
+                              <p className="text-sm lg:text-base input-header m-0 text-left">
+                                Трапеза (начало)
+                              </p>
+                              <Select
+                                className="max-w-xs pointer-events-auto input-header"
+                                placeholder="Выберите вариант"
+                                selectedKeys={
+                                  mealType ? [mealType] : []
+                                }
+                                onSelectionChange={(keys) => {
+                                  const value = Array.from(
+                                    keys,
+                                  )[0] as string;
+                                  setMealType(value);
+                                }}
                               >
-                                <div id="main-drop" className="mb-4">
-                                  {programSelected.includes("Трапеза") && (
-                                    <div
-                                      className="w-[85%] ml-auto p-3 flex flex-col gap-2 shadow-sm bg-white border border-default-200 rounded-xl mt-1 mb-3 min-h-[100px] items-start cursor-pointer transition-all duration-200 hover:shadow-md hover:scale-[1.02]"
-                                      onClick={() =>
-                                        handleSongClick(`meal_start`)
-                                      }
-                                    >
-                                      <p className="text-sm lg:text-base input-header m-0 text-left">
-                                        Трапеза (начало)
-                                      </p>
-                                      <Select
-                                        className="max-w-xs pointer-events-auto input-header"
-                                        placeholder="Выберите вариант"
-                                        selectedKeys={
-                                          mealType ? [mealType] : []
-                                        }
-                                        onSelectionChange={(keys) => {
-                                          const value = Array.from(
-                                            keys,
-                                          )[0] as string;
-                                          setMealType(value);
-                                        }}
-                                      >
-                                        {holidays.map((holiday) => (
-                                          <SelectItem key={holiday.key} className="input-header">
-                                            {holiday.label}
-                                          </SelectItem>
-                                        ))}
-                                      </Select>
-                                    </div>
-                                  )}
-                                  {stackSongs
-                                    .filter((s) => !s.isReserve)
-                                    .map((song, index) => (
-                                      <SortableSong
-                                        key={song.instanceId}
-                                        song={song}
-                                        index={index}
-                                        onPreview={onPreview}
-                                        onClick={() =>
-                                          handleSongClick(
-                                            `${song._id}_${index}`,
-                                          )
-                                        }
-                                        onRemove={(id) =>
-                                          setStackSongs((prev) =>
-                                            prev.filter(
-                                              (s) => s.instanceId !== id,
-                                            ),
-                                          )
-                                        }
-                                      />
-                                    ))}
-                                  {programSelected.includes("Трапеза") && (
-                                    <div
-                                      className="w-[85%] ml-auto p-3 mt-1 mb-1 flex flex-col gap-2 shadow-sm bg-white border border-default-200 rounded-xl items-start cursor-pointer transition-all duration-200 hover:shadow-md hover:scale-[1.02]"
-                                      onClick={() =>
-                                        handleSongClick(`meal_end`)
-                                      }
-                                    >
-                                      <p className="text-sm input-header m-0">
-                                        Трапеза (конец)
-                                      </p>
-                                    </div>
-                                  )}
-                                </div>
-                              </SortableContext>
-                              {/* Резерв */}
-                              {stackSongs.some((s) => s.isReserve) && (
-                                <SortableContext
-                                  items={stackSongs
-                                    .filter((s) => s.isReserve)
-                                    .map((s) => s.instanceId)}
-                                  strategy={verticalListSortingStrategy}
-                                >
-                                  <div id="reserve-drop">
-                                    <div className="flex items-center my-3 select-none">
-                                      <div className="flex-1 h-px bg-gradient-to-l from-[#7D5E42]/50 to-transparent" />
-                                      <button
-                                        onClick={() =>
-                                          handleSongClick(`reserve`)
-                                        }
-                                        className="cursor-pointer px-3 py-1 text-xs lg:text-sm input-header uppercase tracking-wider font-bold text-[#7D5E42] bg-white/20 rounded-md"
-                                      >
-                                        Резерв
-                                      </button>
-                                      <div className="flex-1 h-px bg-gradient-to-r from-[#7D5E42]/50 to-transparent" />
-                                    </div>
-                                    {stackSongs
-                                      .filter((s) => s.isReserve)
-                                      .map((song, index) => (
-                                        <SortableSong
-                                          key={song.instanceId}
-                                          song={song}
-                                          index={index}
-                                          onPreview={onPreview}
-                                          onClick={() =>
-                                            handleSongClick(
-                                              `${song._id}_${index}_reserved`,
-                                            )
-                                          }
-                                          onRemove={(id) =>
-                                            setStackSongs((prev) =>
-                                              prev.filter(
-                                                (s) => s.instanceId !== id,
-                                              ),
-                                            )
-                                          }
-                                        />
-                                      ))}
-                                  </div>
-                                </SortableContext>
-                              )}
-                            </DndContext>
-                          </ScrollShadow>
-                        </div>
+                                {holidays.map((holiday) => (
+                                  <SelectItem key={holiday.key} className="input-header">
+                                    {holiday.label}
+                                  </SelectItem>
+                                ))}
+                              </Select>
+                            </div>
+                          )}
+                          mealEnd={programSelected.includes("Трапеза") && (
+                            <div
+                              className="w-[85%] ml-auto p-3 mt-1 mb-1 flex flex-col gap-2 shadow-sm bg-white border border-default-200 rounded-xl items-start cursor-pointer transition-all duration-200 hover:shadow-md hover:scale-[1.02]"
+                              onClick={() =>
+                                handleSongClick(`meal_end`)
+                              }
+                            >
+                              <p className="text-sm input-header m-0">
+                                Трапеза (конец)
+                              </p>
+                            </div>
+                          )}
+                        />
                       </Card>
                     )}
                   </div>

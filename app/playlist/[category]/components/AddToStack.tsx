@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { addToast, Button, Input, Modal, ModalBody, ModalContent, ModalHeader, Spinner } from "@heroui/react";
+import { Button, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Spinner } from "@heroui/react";
+import { SearchIcon } from "@/components/icons";
+import AddSongStackIcon from "@/app/stack/[id]/components/icons/AddSongStackIcon";
 import { StackIcon } from "@/components/icons/StackIcon";
 import { Pattern } from "@/components/pattern";
 import StackAddModal from "@/components/modalAddStack";
@@ -22,7 +24,13 @@ function operationId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
-export function AddToStack({ song, onClose }: { song: ServerSong; onClose: () => void }) {
+export type AddedSong = { name: string; stack: string; created: boolean };
+
+export function AddToStack({ song, onClose, onAdded }: {
+  song: ServerSong;
+  onClose: () => void;
+  onAdded: (value: AddedSong) => void;
+}) {
   const [choices, setChoices] = useState<Choice[]>();
   const [filter, setFilter] = useState("");
   const [repeat, setRepeat] = useState<Choice>();
@@ -79,13 +87,7 @@ export function AddToStack({ song, onClose }: { song: ServerSong; onClose: () =>
         return;
       }
       void recacheStack(result.id);
-      addToast({
-        title: "newName" in target ? "Стопка создана" : "Песня добавлена",
-        description: `«${song.name}» в стопке «${result.name}»`,
-        timeout: 3500,
-        classNames: { base: "bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white",
-          title: "text-white font-semibold", description: "text-white" },
-      });
+      onAdded({ name: song.name, stack: result.name, created: "newName" in target });
       onClose();
     } catch {
       setProblem("Сервер не подтвердил сохранение. Проверьте соединение и повторите попытку.");
@@ -96,7 +98,11 @@ export function AddToStack({ song, onClose }: { song: ServerSong; onClose: () =>
   }
 
   if (creating) return (
-    <StackAddModal isOpen onClose={onClose}
+    <StackAddModal isOpen onClose={() => {
+      if (busy.current) return;
+      setProblem("");
+      setCreating(false);
+    }}
       firstSong={{ name: song.name, onCreate: newName => save({ newName }), error: problem, busy: !!pending }} />
   );
 
@@ -104,18 +110,18 @@ export function AddToStack({ song, onClose }: { song: ServerSong; onClose: () =>
   return (
     <Modal isOpen onClose={onClose} isDismissable={!pending} isKeyboardDismissDisabled={!!pending}
       hideCloseButton={!!pending} placement="center" backdrop="blur" size="md" scrollBehavior="inside">
-      <ModalContent className="rounded-3xl border border-white/60 bg-[#FFFDFA] shadow-2xl">
+      <ModalContent className="rounded-2xl border border-white/40 bg-white/90 backdrop-blur-xl shadow-2xl">
         <div className="pointer-events-none absolute left-2 top-2 opacity-70">
           <Pattern width={68} height={64} />
         </div>
         <ModalHeader className="flex flex-col items-center gap-2 px-7 pt-7 text-center">
-          <span className="flex size-12 items-center justify-center rounded-full bg-gradient-to-br from-[#BD9673] to-[#7D5E42] text-white shadow-md">
+          <span className="flex size-14 items-center justify-center rounded-full bg-gradient-to-br from-[#BD9673] to-[#7D5E42] text-white shadow-md">
             <StackIcon />
           </span>
-          <span className="font-header text-[#513927]">{repeat ? "Добавить ещё раз?" : "Добавить в стопку"}</span>
-          <span className="input-header text-sm text-[#86674D] break-words max-w-full">«{song.name}»</span>
+          <span className="font-header">{repeat ? "Добавить ещё раз?" : "Добавить в стопку"}</span>
+          <span className="input-header text-sm text-default-500 break-words max-w-full">«{song.name}»</span>
         </ModalHeader>
-        <ModalBody className="input-header gap-3 px-5 pb-6">
+        <ModalBody className="input-header gap-3 px-5 pb-4">
           {!choices && !problem && <Spinner label="Получаем стопки…" color="default" className="py-5" />}
           {problem && (
             <div className="rounded-xl bg-[#FBEEE7] p-3 text-center text-sm text-[#8D3927]">
@@ -130,32 +136,29 @@ export function AddToStack({ song, onClose }: { song: ServerSong; onClose: () =>
               <p className="text-center text-sm">В стопке «{repeat.name}» эта песня уже есть.</p>
               <div className="flex flex-wrap justify-center gap-2 pt-2">
                 <Button variant="light" isDisabled={!!pending} onPress={() => setRepeat(undefined)}>Назад</Button>
-                <Button className="bg-[#805A3A] text-white" isLoading={!!pending}
+                <Button radius="full" className="bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white shadow-md" isLoading={!!pending}
                   onPress={() => void save({ stackId: repeat.id, allowRepeat: true })}>Добавить ещё раз</Button>
               </div>
             </>
           ) : choices?.length === 0 ? (
-            <>
-              <p className="text-center text-sm text-[#745F50]">Стопок пока нет. Эта песня станет первой.</p>
-              <Button className="h-auto min-h-12 whitespace-normal bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white"
-                onPress={() => setCreating(true)}>Создать стопку и добавить песню</Button>
-            </>
+            <p className="text-center text-sm text-default-500">Стопок пока нет. Эта песня станет первой.</p>
           ) : choices ? (
             <>
               {choices.length > 6 && <Input type="search" aria-label="Поиск стопки" placeholder="Поиск стопки"
-                value={filter} onValueChange={setFilter} isClearable onClear={() => setFilter("")} />}
-              <div className="divide-y divide-[#EEE5DB]">
+                value={filter} onValueChange={setFilter} isClearable onClear={() => setFilter("")}
+                startContent={<SearchIcon className="text-default-400 mr-2" />}
+                classNames={{ inputWrapper: "bg-[#FFFAF5] shadow-sm", clearButton: "text-[#BD9673]" }} />}
+              <div className="flex flex-col gap-2">
                 {visible?.map(item => (
-                  <button type="button" key={item.id} disabled={!!pending}
-                    onClick={() => item.contains ? setRepeat(item) : void save({ stackId: item.id })}
-                    className="flex w-full items-center gap-3 rounded-xl px-2 py-3 text-left hover:bg-[#F7F1EB] focus-visible:outline-[#996D48]">
-                    <span className="flex h-12 w-10 shrink-0 items-center justify-center rounded-lg border-l-4 border-black/10 text-white"
-                      style={{ backgroundColor: item.published ? "#778577" : "#B49374" }}>
-                      <StackIcon size={20} />
+                  <Button key={item.id} isDisabled={!!pending} radius="lg" variant="bordered"
+                    onPress={() => item.contains ? setRepeat(item) : void save({ stackId: item.id })}
+                    className="h-auto min-h-16 w-full justify-start gap-3 whitespace-normal border border-default-200 bg-white px-3 py-2 text-left shadow-sm data-[hover=true]:border-[#BD9673] data-[hover=true]:bg-[#FFFAF5]">
+                    <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white shadow-sm">
+                      <StackIcon size={21} />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block break-words font-medium text-[#493525]">{item.name}</span>
-                      <span className="text-xs text-[#806B58]">
+                      <span className="block break-words card-header text-base">{item.name}</span>
+                      <span className="text-xs text-default-500">
                         {item.published ? "Опубликована" : "Черновик"} · Песен {item.count}{item.contains && " · Уже есть"}
                       </span>
                     </span>
@@ -163,13 +166,23 @@ export function AddToStack({ song, onClose }: { song: ServerSong; onClose: () =>
                       <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#996D48"
                         strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
                     )}
-                  </button>
+                  </Button>
                 ))}
                 {!visible?.length && <p className="py-5 text-center text-sm">Стопок с таким названием нет</p>}
               </div>
             </>
           ) : null}
         </ModalBody>
+        {choices && !repeat && (
+          <ModalFooter className="input-header justify-center px-5 pb-5 pt-1">
+            <Button radius="full" isDisabled={!!pending}
+              className="h-auto min-h-12 w-full whitespace-normal bg-gradient-to-r from-[#BD9673] to-[#7D5E42] py-2 text-white shadow-md"
+              startContent={<AddSongStackIcon className="shrink-0" />}
+              onPress={() => { setProblem(""); setCreating(true); }}>
+              {choices.length ? "Создать новую стопку" : "Создать стопку и добавить песню"}
+            </Button>
+          </ModalFooter>
+        )}
       </ModalContent>
     </Modal>
   );
