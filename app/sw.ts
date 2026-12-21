@@ -33,6 +33,7 @@ const serwist = new Serwist({
         return (
           request.headers.get("X-Notes-Refresh") === "1" ||
           ["/songs", "/stacks", "/categories"].includes(path) ||
+          path === "/api/stack-song" ||
           path === "/api/build-id" ||
           path === "/api/local-server" ||
           path === "/api/system-status" ||

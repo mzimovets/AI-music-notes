@@ -2,10 +2,11 @@
 import { SearchIcon } from "@/components/icons";
 import { Monogram } from "@/components/monogram";
 import { useParams } from "next/navigation";
-import { Card, Input, CardBody, CardHeader, Image } from "@heroui/react";
+import { Card, Input, CardBody, CardHeader } from "@heroui/react";
 import { usePlaylistContext } from "../PlaylistContextProvider";
 import { useCategories } from "@/hooks/useCategories";
 import { ChangeEvent } from "react";
+import { CategoryViewSwitch } from "./CategoryViewSwitch";
 import { NavBackButton } from "./NavBackButton";
 
 export const CategoryHeader = () => {
@@ -15,7 +16,6 @@ export const CategoryHeader = () => {
   const context = usePlaylistContext();
   const { songsResponse } = context;
   const songs = songsResponse?.docs;
-  const count = songs.length;
   const { searchValue, setSearchValue } = context;
 
   const getSongWord = (count: number) => {
@@ -63,13 +63,16 @@ export const CategoryHeader = () => {
       </div>
 
       {/* Правая колонка с контентом */}
-      <div className="md:flex-1" style={{flexGrow: 1}}>
+      <div className="min-w-0 md:flex-1" style={{flexGrow: 1}}>
         <Card className="py-4 w-full h-full">
-          <CardHeader className="py-0 flex-col items-start">
-            <p className="font-header ">{categoryObj?.name || category}</p>
-            <small className="text-default-500 font-pheader" style={{ fontSize: "16px" }}>
-              {songs.length} {getSongWord(songs.length)}
-            </small>
+          <CardHeader className="py-0 gap-3 justify-between">
+            <div className="min-w-0">
+              <h1 className="font-header leading-tight break-words">{categoryObj?.name || category}</h1>
+              <small className="text-default-500 font-pheader" style={{ fontSize: "16px" }}>
+                {songs.length} {getSongWord(songs.length)}
+              </small>
+            </div>
+            <CategoryViewSwitch {...context.view} />
           </CardHeader>
           <CardBody className="py-0 w-full flex-col">
             <Input

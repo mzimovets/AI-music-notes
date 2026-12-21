@@ -84,7 +84,7 @@ export const postSong = async (data: Song, id?: string) => {
 
 export const putSong = async (data: Partial<Song>, id?: string) => {
   const formData = new FormData();
-  formData.append("name", data.name);
+  if (data.name !== undefined) formData.append("name", data.name);
   formData.append("author", data.author || "");
   if (data.file) {
     formData.append("file", data.file);

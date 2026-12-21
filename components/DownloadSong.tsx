@@ -1,6 +1,7 @@
 "use client";
-import { useState, useCallback } from "react";
-import { useSongContext } from "../app/song/[id]/SongContextProvider";
+import { useState, useContext, useCallback } from "react";
+import { SongContext } from "../app/song/[id]/SongContextProvider";
+import type { ServerSong } from "@/lib/types";
 import { getUploadPath, getUploadUrl } from "@/lib/client-url";
 
 // Показывает центрированное сообщение с анимацией, размеры как при нажатии «Поделиться»
@@ -24,6 +25,7 @@ const showCenterMessage = () => {
   document.body.appendChild(container);
 
   const innerDiv = container.firstElementChild;
+  if (!innerDiv) return;
 
   requestAnimationFrame(() => {
     innerDiv.classList.remove("scale-0", "opacity-0");
@@ -40,23 +42,19 @@ const showCenterMessage = () => {
 };
 
 export const useDownloadSong = () => {
-  const context = useSongContext();
+  const context = useContext(SongContext);
   const [isDownloading, setIsDownloading] = useState(false);
 
   const handleDownload = useCallback(
-    async (manualSong = null) => {
-      const song = manualSong || context?.songResponse;
-      if (!song?.doc?.file?.filename && !manualSong) return;
+    async (manualSong: ServerSong | null = null) => {
+      const song = manualSong ?? context?.songResponse?.doc;
+      const filename = song?.file?.filename;
+      if (!song || !filename) return;
 
       setIsDownloading(true);
       try {
-        const filename =
-          song?.doc?.file?.filename || manualSong?.file?.filename;
         const fileUrl = getUploadPath(filename);
-        const fileName =
-          manualSong?.file.filename ||
-          song?.doc?.file?.originalName ||
-          `${song.doc.name}.pdf`;
+        const fileName = manualSong ? filename : song.file?.originalName || song.name + ".pdf";
 
         const response = await fetch(fileUrl);
         if (!response.ok) throw new Error("Ошибка загрузки файла");
@@ -76,7 +74,7 @@ export const useDownloadSong = () => {
       } catch (error) {
         console.error("Ошибка при скачивании:", error);
         window.open(
-          getUploadUrl(song?.doc?.file?.filename || manualSong?.file?.filename),
+          getUploadUrl(filename),
           "_blank",
         );
         showCenterMessage();

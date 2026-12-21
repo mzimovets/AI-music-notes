@@ -28,20 +28,37 @@ export const stacksRoutes = (app, urlencodedParser) => {
   });
 
   app.post("/stack/:stackId/update", urlencodedParser, (req, res) => {
+    const version = req.get("If-Match");
+    const query = { _id: req.params.stackId, docType: "stack", deletedAt: { $exists: false } };
+    let updatedAt = Date.now();
+    // Добавление из категории использует свежий состав. Не перезаписываем
+    // правку другого регента, сделанную за время между чтением и записью.
+    if (version) {
+      if (!/^"(initial|[0-9]+)"$/.test(version) || !Array.isArray(req.body?.songs))
+        return res.sendStatus(400);
+      if (version === '"initial"') query.updatedAt = { $exists: false };
+      else {
+        query.updatedAt = Number(version.slice(1, -1));
+        updatedAt = Math.max(updatedAt, query.updatedAt + 1);
+      }
+    }
+    const patch = version ? { songs: req.body.songs } : req.body;
     database.update(
-      { _id: req.params.stackId },
-      { $set: { ...req.body, updatedAt: Date.now() } },
-      (err, num) => {
-        console.log("updating stack: ", req.params.stackId);
+      query,
+      { $set: { ...patch, updatedAt } },
+      { returnUpdatedDocs: true },
+      (err, num, doc) => {
         if (err) return res.sendStatus(500);
-        if (!num) return res.sendStatus(404);
+        if (!num) return res.sendStatus(version ? 409 : 404);
         io.emit("library-changed");
-        res.json({ status: "ok", doc: num });
-        if (!err) {
-          database.findOne({ _id: req.params.stackId }, (findErr, doc) => {
-            if (!findErr && doc) pushLocalChangeToRemote(doc);
+        if (version) {
+          io.to(doc._id).emit("stack-updated", {
+            stackId: doc._id, songs: doc.songs,
+            mealType: doc.mealType ?? null, programSelected: doc.programSelected ?? [],
           });
         }
+        res.json({ status: "ok", doc: num });
+        pushLocalChangeToRemote(doc);
       },
     );
   });

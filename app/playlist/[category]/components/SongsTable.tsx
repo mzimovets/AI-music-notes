@@ -1,162 +1,111 @@
 "use client";
-import {
-  Table,
-  TableHeader,
-  TableColumn,
-  TableBody,
-  TableRow,
-  TableCell,
-  Spinner,
-  Pagination,
-  Card,
-} from "@heroui/react";
-import { useTableCell } from "./useTableCell";
-import { usePlaylistContext } from "../PlaylistContextProvider";
-import { useMemo, useState, useEffect, useRef, useCallback } from "react";
-import { useSession } from "next-auth/react";
 
-// Примерные высоты элементов в пикселях
-const DESKTOP_ROW_H = 52;   // строка таблицы
-const DESKTOP_HDR_H = 43;   // заголовок столбцов
-const MOBILE_ROW_H  = 108;  // карточка песни
-const PAGINATION_H  = 56;   // блок пагинации
-const BOTTOM_GAP    = 8;    // отступ снизу
+import { Pagination } from "@heroui/react";
+import { useSession } from "next-auth/react";
+import Link from "next/link";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import type { ServerSong } from "@/lib/types";
+import { usePlaylistContext } from "../PlaylistContextProvider";
+import { SongActions, useSongActions } from "./useTableCell";
+import { AddToStack } from "./AddToStack";
+
+const BATCH = 32;
+const byName = new Intl.Collator("ru", { sensitivity: "base" });
+const normalize = (value?: string | null) => (value ?? "").normalize("NFC").toLowerCase();
+
+const SongRow = memo(function SongRow({ song, handlers }: {
+  song: ServerSong;
+  handlers?: ReturnType<typeof useSongActions>["handlers"];
+}) {
+  return (
+    <tr className="flex flex-col gap-1 rounded-2xl bg-white px-4 py-3 shadow-sm md:table-row md:h-[52px] md:even:bg-[#FBF8F5] md:shadow-none">
+      <td className="md:pl-4 md:pr-2">
+        <Link prefetch={false} href={`/song/${song._id}`}
+          className="block break-words py-1 text-[15px] leading-5 text-[#433328] hover:underline">
+          {song.name}
+        </Link>
+      </td>
+      <td className="text-sm text-[#786657] md:px-2 md:text-center">
+        <Link prefetch={false} href={`/song/${song._id}`} className="block break-words py-1">
+          {song.author || "—"}
+        </Link>
+      </td>
+      {handlers && (
+        <td className="mt-1 border-t border-[#EEE6DE] pt-1 md:mt-0 md:border-0 md:pr-3 md:pt-0">
+          <SongActions song={song} handlers={handlers} />
+        </td>
+      )}
+    </tr>
+  );
+});
 
 export const SongsTable = () => {
-  const renderCell = useTableCell();
   const { data: session } = useSession();
-  const isRegent = session?.user?.role === "регент";
+  const isRegent = (session?.user as { role?: string } | undefined)?.role === "регент";
+  const { songsResponse, searchValue, view } = usePlaylistContext();
+  const list = view.mode === "list";
+  const [selected, setSelected] = useState<ServerSong | null>(null);
+  const { PrintElement, handlers } = useSongActions(setSelected);
+  const sorted = useMemo(() => [...songsResponse.docs].sort((a, b) =>
+    byName.compare(a.name || "", b.name || "")), [songsResponse.docs]);
+  const query = normalize(searchValue).trim();
+  const filtered = useMemo(() => !query ? sorted : sorted.filter(song =>
+    normalize(song.name).includes(query) || normalize(song.author).includes(query)), [sorted, query]);
 
-  const { songsResponse, searchValue } = usePlaylistContext();
-  const songs = songsResponse?.docs;
-
-  const filteredSongs = useMemo(() => {
-    if (!songs) return [];
-    const sorted = [...songs].sort((a, b) =>
-      (a.name || "").localeCompare(b.name || "", "ru", { sensitivity: "base" })
-    );
-    if (!searchValue.trim()) return sorted;
-    const norm = (s: string) => s.normalize("NFC").toLowerCase();
-    const q = norm(searchValue).trim();
-    return sorted.filter(
-      (s) =>
-        (s.name && norm(s.name).includes(q)) ||
-        (s.author && norm(s.author).includes(q))
-    );
-  }, [songs, searchValue]);
-
-  const [page, setPage] = useState(1);
-  const [rowsPerPage, setRowsPerPage] = useState(6);
   const containerRef = useRef<HTMLDivElement>(null);
+  const sentinel = useRef<HTMLButtonElement>(null);
+  const [rowsPerPage, setRowsPerPage] = useState(6);
+  const [requested, setPage] = useState(1);
+  const [limit, setLimit] = useState(BATCH);
 
-  /**
-   * Телефон отличаем один раз и следим за поворотом.
-   *
-   * На телефоне список идёт вниз обычной прокруткой, а не разбивается на
-   * страницы: свободной высоты там хватало ровно на одну песню, и листать
-   * приходилось по одной — пользоваться этим невозможно.
-   */
-  const [isMobile, setIsMobile] = useState(
-    () => typeof window !== "undefined" && window.innerWidth < 768,
-  );
+  // Размер считаем от начала документа, чтобы прокрутка списка не меняла пагинацию.
   useEffect(() => {
-    const check = () => setIsMobile(window.innerWidth < 768);
-    check();
-    window.addEventListener("resize", check);
-    window.addEventListener("orientationchange", check);
-    return () => {
-      window.removeEventListener("resize", check);
-      window.removeEventListener("orientationchange", check);
+    const container = containerRef.current;
+    if (!container) return;
+    const measure = () => {
+      const top = container.getBoundingClientRect().top + window.scrollY;
+      const available = window.innerHeight - top - 80;
+      const rows = window.innerWidth < 768
+        ? Math.max(4, Math.floor(available / (isRegent ? 140 : 90)))
+        : Math.max(1, Math.floor((available - 44) / 52));
+      setRowsPerPage(rows);
     };
-  }, []);
+    measure();
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (container.previousElementSibling) observer?.observe(container.previousElementSibling);
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
+  }, [isRegent]);
 
-  // Прокрутку страницы запрещаем только там, где список разбит на страницы.
-  // На телефоне она и есть способ листать список
+  useEffect(() => { setPage(1); }, [query, rowsPerPage]);
+  useEffect(() => { setLimit(BATCH); }, [query, list]);
+  const pages = Math.ceil(filtered.length / rowsPerPage);
+  const page = Math.min(requested, Math.max(1, pages));
+  const start = (page - 1) * rowsPerPage;
+  const items = list ? filtered.slice(0, limit) : filtered.slice(start, start + rowsPerPage);
+  const more = list && limit < filtered.length;
+
+  // Все данные уже получены. Монтируем строки порциями до подхода к концу экрана.
   useEffect(() => {
-    if (isMobile) return;
-    document.body.style.overflow = "hidden";
-    document.documentElement.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = "";
-      document.documentElement.style.overflow = "";
-    };
-  }, [isMobile]);
-
-  // Пересчёт количества строк исходя из доступной высоты
-  const recalc = useCallback(() => {
-    if (!containerRef.current) return;
-    const top = containerRef.current.getBoundingClientRect().top;
-    const available = window.innerHeight - top - BOTTOM_GAP;
-    const isDesktop = window.innerWidth >= 768;
-
-    let rows: number;
-    if (isDesktop) {
-      rows = Math.max(
-        1,
-        Math.floor((available - DESKTOP_HDR_H - PAGINATION_H) / DESKTOP_ROW_H)
-      );
-    } else {
-      rows = Math.max(1, Math.floor((available - PAGINATION_H) / MOBILE_ROW_H));
-    }
-    setRowsPerPage(rows);
-  }, []);
-
-  useEffect(() => {
-    const frame = requestAnimationFrame(recalc);
-    const onResize = () => recalc();
-    // orientationchange срабатывает ДО обновления размеров — даём 150мс
-    const onOrientation = () => setTimeout(recalc, 150);
-
-    window.addEventListener("resize", onResize);
-    window.addEventListener("orientationchange", onOrientation);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("orientationchange", onOrientation);
-    };
-  }, [recalc]);
-
-  // При смене ориентации/размера сбрасываем на первую страницу
-  useEffect(() => { setPage(1); }, [rowsPerPage]);
-  useEffect(() => { setPage(1); }, [searchValue]);
-
-  const pages = Math.ceil(filteredSongs.length / rowsPerPage);
-
-  const items = useMemo(() => {
-    // На телефоне отдаём список целиком — разбивать его на страницы незачем
-    if (isMobile) return filteredSongs;
-    const start = (page - 1) * rowsPerPage;
-    return filteredSongs.slice(start, start + rowsPerPage);
-  }, [page, filteredSongs, rowsPerPage, isMobile]);
-
-  const allColumns = [
-    { name: "НАЗВАНИЕ", uid: "name", align: "start" as const },
-    { name: "АВТОР",    uid: "author", align: "center" as const },
-    { name: "ДЕЙСТВИЯ", uid: "actions", align: "end" as const },
-  ];
-  const columns = isRegent
-    ? allColumns
-    : allColumns.filter((c) => c.uid !== "actions");
-
-  const emptyContent = (
-    <div className="py-10 text-center">
-      <div className="mx-auto w-16 h-16 mb-4 text-gray-300">
-        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m5.231 13.481L15 17.25m-4.5-15H5.625c-.621 0-1.125.504-1.125 1.125v16.5c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Zm3.75 11.625a2.625 2.625 0 1 1-5.25 0 2.625 2.625 0 0 1 5.25 0Z" />
-        </svg>
-      </div>
-      <p className="text-gray-500 text-lg font-medium mb-2">Ничего не найдено</p>
-      <p className="text-gray-400 text-sm">Попробуйте изменить запрос</p>
-    </div>
-  );
+    if (!more || !sentinel.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setLimit(n => n + BATCH);
+    }, { rootMargin: "700px 0px" });
+    observer.observe(sentinel.current);
+    return () => observer.disconnect();
+  }, [more, limit, query]);
 
   const pagination =
-    pages > 1 && !isMobile ? (
+    pages > 1 && !list ? (
       <Pagination
         page={page}
         total={pages}
         onChange={setPage}
-        className="pb-4"
+        siblings={0}
+        className="max-w-full overflow-x-auto py-2"
         classNames={{
           wrapper: "font-header",
           item: [
@@ -178,56 +127,33 @@ export const SongsTable = () => {
     ) : null;
 
   return (
-    <div ref={containerRef} className="flex flex-col w-full">
-      {/* Десктопная таблица (md+) */}
-      <div className="hidden md:block w-full overflow-x-auto">
-        <Table
-          isStriped
-          aria-label="Таблица песен"
-          className="mt-4 w-full box-border"
-          bottomContent={pagination}
-        >
-          <TableHeader columns={columns}>
-            {(column) => (
-              <TableColumn key={column.uid} align={column.align} className="card-header">
-                {column.name}
-              </TableColumn>
-            )}
-          </TableHeader>
-          <TableBody
-            items={items}
-            isLoading={!songs}
-            loadingContent={<Spinner label="Загрузка..." />}
-            emptyContent={emptyContent}
-          >
-            {(item) => (
-              <TableRow key={item._id}>
-                {(columnKey) => (
-                  <TableCell>{renderCell(item, columnKey)}</TableCell>
-                )}
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </div>
-
-      {/* Мобильные карточки */}
-      <div className="block md:hidden space-y-3">
-        {items?.map((item) => (
-          <Card key={item._id} className="p-4">
-            {columns.map((column) => (
-              <div
-                key={column.uid}
-                className="flex justify-between py-2 border-b border-gray-100 last:border-0"
-              >
-                <span className="text-sm font-medium text-gray-500">{column.name}:</span>
-                <span className="text-sm text-right">{renderCell(item, column.uid)}</span>
-              </div>
+    <div ref={containerRef} className="w-full min-w-0">
+      <div className="md:overflow-hidden md:rounded-2xl md:bg-white md:shadow-sm">
+        <table aria-label="Песни категории" className="input-header block w-full table-fixed md:table">
+          <thead className="sr-only md:not-sr-only md:table-header-group">
+            <tr className="h-11 bg-[#F0EAE4] text-xs font-semibold tracking-wide text-[#765B44]">
+              <th scope="col" className="pl-4 text-left">НАЗВАНИЕ</th>
+              <th scope="col" className="w-[30%] text-center">АВТОР</th>
+              {isRegent && <th scope="col" className="w-[200px] text-center">ДЕЙСТВИЯ</th>}
+            </tr>
+          </thead>
+          <tbody className="flex flex-col gap-3 md:table-row-group">
+            {items.map(song => (
+              <SongRow key={song._id} song={song} handlers={isRegent ? handlers : undefined} />
             ))}
-          </Card>
-        ))}
-        <div className="mt-4">{pagination}</div>
+          </tbody>
+        </table>
+        {!items.length && (
+          <p role="status" className="input-header py-10 text-center text-default-500">
+            {query ? "Ничего не найдено. Попробуйте изменить запрос." : "В этой категории пока нет песен."}
+          </p>
+        )}
       </div>
+      {more && <button type="button" ref={sentinel} className="input-header w-full py-4 text-[#7D5E42]"
+        onClick={() => setLimit(n => n + BATCH)}>Показать ещё</button>}
+      {pagination && <div className="mt-2 flex justify-center">{pagination}</div>}
+      {isRegent && PrintElement}
+      {isRegent && selected && <AddToStack song={selected} onClose={() => setSelected(null)} />}
     </div>
   );
 };

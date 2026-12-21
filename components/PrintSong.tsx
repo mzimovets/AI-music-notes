@@ -93,14 +93,14 @@
 // };
 
 "use client";
-import { useSongContext } from "@/app/song/[id]/SongContextProvider";
+import { SongContext } from "@/app/song/[id]/SongContextProvider";
 import { ServerSong } from "@/lib/types";
-import { useRef, useState, useCallback } from "react";
+import { useRef, useState, useContext, useCallback } from "react";
 
 export const usePrintSong = () => {
-  const context = useSongContext();
+  const context = useContext(SongContext);
   const [isLoading, setIsLoading] = useState(false);
-  const iframeRef = useRef(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
 
   const handlePrint = useCallback(
     (song?: ServerSong) => {
@@ -119,7 +119,7 @@ export const usePrintSong = () => {
 
         iframeRef.current.onload = () => {
           try {
-            const iframeWindow = iframeRef.current.contentWindow;
+            const iframeWindow = iframeRef.current?.contentWindow;
             if (iframeWindow) {
               iframeWindow.focus();
               iframeWindow.print();

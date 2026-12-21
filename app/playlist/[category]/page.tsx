@@ -1,5 +1,4 @@
 import React from "react";
-import PlaylistLayout from "./layout";
 
 import { CategoryHeader } from "./components/CategoryHeader";
 import { SongsTable } from "./components/SongsTable";
@@ -16,10 +15,8 @@ export default async function PlaylistPage({
 
   return (
     <PlaylistContextProvider songsResponse={playlistSongs}>
-      <PlaylistLayout>
-        <CategoryHeader />
-        <SongsTable />
-      </PlaylistLayout>
+      <CategoryHeader />
+      <SongsTable />
     </PlaylistContextProvider>
   );
 }

@@ -46,10 +46,8 @@ export const putStack = async ({
     name,
     _id: id,
     docType: "stack",
+    ...(cover ? { cover } : {}),
   };
-  if (cover) {
-    updateData.cover = cover;
-  }
   const resp = await fetch(
     `${getBackendBaseUrl()}/stack/${id}/update`,
     {

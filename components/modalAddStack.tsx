@@ -8,7 +8,6 @@ import {
   ModalFooter,
   Button,
   Input,
-  useDisclosure,
   addToast,
 } from "@heroui/react";
 import { Pattern } from "@/components/pattern";
@@ -21,15 +20,21 @@ import { isBackendReachable } from "@/lib/backend-reachable";
 interface StackAddModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onConfirm: (stackName: string) => void;
+  onConfirm?: (stackName: string) => void;
+  firstSong?: {
+    name: string;
+    onCreate: (name: string) => Promise<void>;
+    busy: boolean;
+    error: string;
+  };
 }
 
 const StackAddModal: React.FC<StackAddModalProps> = ({
   isOpen,
   onClose,
   onConfirm,
+  firstSong,
 }) => {
-  const { onOpenChange } = useDisclosure();
   const [stackName, setStackName] = useState("");
   const [validationError, setValidationError] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
@@ -49,6 +54,12 @@ const StackAddModal: React.FC<StackAddModalProps> = ({
       return;
     }
 
+    if (firstSong) {
+      // Создать сразу с песней. При ошибке оставляем название и окно открытыми.
+      if (!firstSong.busy) await firstSong.onCreate(stackName.trim());
+      return;
+    }
+
     const id = Math.random().toString();
     setIsSaved(true);
 
@@ -65,7 +76,7 @@ const StackAddModal: React.FC<StackAddModalProps> = ({
         timeout: 4000,
         classNames: { base: "bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white" },
       });
-      onConfirm(stackName);
+      onConfirm?.(stackName);
       onClose();
       router.push("/");
       return;
@@ -73,7 +84,7 @@ const StackAddModal: React.FC<StackAddModalProps> = ({
 
     try {
       await saveStack(stackName, id, window.location.pathname);
-      onConfirm(stackName);
+      onConfirm?.(stackName);
       router.push(`/stack/${id}`);
     } catch (e) {
       // Отличаем обрыв связи от ошибки сервера: иначе человек видит обещание
@@ -97,7 +108,7 @@ const StackAddModal: React.FC<StackAddModalProps> = ({
 
       console.warn("[Stack] Связи нет, сохраняем офлайн:", e);
       enqueue({ type: "stack.create", id, name: stackName });
-      onConfirm(stackName);
+      onConfirm?.(stackName);
       router.push("/");
     }
     onClose();
@@ -106,6 +117,8 @@ const StackAddModal: React.FC<StackAddModalProps> = ({
   return (
     <Modal
       isDismissable={false}
+      isKeyboardDismissDisabled={firstSong?.busy}
+      hideCloseButton={firstSong?.busy}
       size="lg"
       isOpen={isOpen}
       backdrop="blur"
@@ -117,7 +130,7 @@ const StackAddModal: React.FC<StackAddModalProps> = ({
         base: "shadow-[0_20px_60px_rgba(0,0,0,0.25)] rounded-2xl",
       }}
     >
-      <ModalContent className="p-10 bg-white/70 backdrop-blur-xl border border-white/40 rounded-2xl">
+      <ModalContent className="px-3 py-7 sm:p-10 bg-white/90 backdrop-blur-xl border border-white/40 rounded-2xl">
         <div className="absolute top-0 left-0 pt-2 pl-2 z-0 pointer-events-none">
           <Pattern width={86} height={80} className="opacity-80" />
         </div>
@@ -129,9 +142,20 @@ const StackAddModal: React.FC<StackAddModalProps> = ({
           Создать новую программу
         </ModalHeader>
         <ModalBody>
+          {firstSong && <p className="text-center input-header text-sm text-[#7D5E42] break-words">
+            Первая песня — «{firstSong.name}»
+          </p>}
           <Input
             type="text"
             value={stackName}
+            maxLength={firstSong ? 120 : undefined}
+            isDisabled={firstSong?.busy}
+            onKeyDown={event => {
+              if (firstSong && event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void handleSave();
+              }
+            }}
             onChange={(e) => {
               setStackName(e.target.value);
               if (validationError) setValidationError(false);
@@ -144,10 +168,12 @@ const StackAddModal: React.FC<StackAddModalProps> = ({
             errorMessage={validationError ? "Введите название!" : ""}
             className="w-full input-header"
           />
+          {firstSong?.error && <p role="alert" className="text-sm text-red-700">{firstSong.error}</p>}
         </ModalBody>
-        <ModalFooter className="flex justify-center gap-4 mt-4">
+        <ModalFooter className="flex flex-wrap justify-center gap-2 mt-4">
           <Button
             type="submit"
+            isDisabled={firstSong?.busy}
             onPress={onClose}
             className="input-header bg-white/70 "
           >
@@ -156,12 +182,13 @@ const StackAddModal: React.FC<StackAddModalProps> = ({
           <Button
             type="submit"
             className="bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white shadow-lg input-header"
+            isLoading={firstSong?.busy}
             onPress={handleSave}
           >
-            Создать
+            {firstSong ? "Создать и добавить" : "Создать"}
           </Button>
         </ModalFooter>
-        <div className="absolute bottom-3 right-2 z-50">
+        <div className="pointer-events-none absolute bottom-3 right-2 z-50">
           <Pattern
             width={86}
             height={76}
