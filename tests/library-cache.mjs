@@ -240,3 +240,191 @@ test("Сервер сверяет содержимое, сохраняет от�
   assert.deepEqual((await list("song")).deleted, [{id:"a",deletedAt:old}]);
   assert.deepEqual((await list("stack")).docs[0].songs.map(s => s._id), ["b"]);
 });
+
+test("Индикатор считает уникальные записанные PDF. При проверке, миграции и правке стопки загрузки нет", async () => {
+  const { readinessPercent, offlineReady } = require("../lib/cache-readiness.ts");
+  const e = fixture();
+  const updates = [];
+  const report = (...values) => updates.push(values);
+  assert.equal(offlineReady(await checkReadiness()), false);
+  await (await caches.open("uploads-cache")).put("/uploads/a.pdf", new Response(pdf));
+  await syncLibrary(report);
+  await syncLibrary(report);
+  e.stacks[0].updatedAt++;
+  await syncLibrary(report);
+  assert.deepEqual(updates, []);
+  e.songs.push(song("b"), song("copy", "b.pdf"));
+  const joined = [];
+  await Promise.all([syncLibrary(report), syncLibrary((...values) => joined.push(values))]);
+  assert.deepEqual(updates, [[0, 1], [1, 1]]);
+  assert.deepEqual(joined, updates);
+  assert.deepEqual(downloads(e), ["/uploads/b.pdf"]);
+  const r = await checkReadiness();
+  assert.equal(r.pdfTotal, 2);
+  assert.equal(r.pdfReady, 2);
+  assert.equal(readinessPercent(r), 100);
+  assert.equal(offlineReady(r), true);
+  assert.equal(readinessPercent({ ...r, pdfTotal: 500, pdfReady: 499 }), 99);
+});
+
+test("Ошибка записи и повреждённый PDF не засчитываются, повтор скачивает только недостающее", async () => {
+  const { readinessPercent, offlineReady } = require("../lib/cache-readiness.ts");
+  const e = fixture();
+  await syncLibrary();
+  e.songs.push(song("b"));
+  blocked = "/uploads/b.pdf";
+  const progress = [];
+  const report = (...values) => progress.push(values);
+  assert.equal(await syncLibrary(report), false);
+  assert.deepEqual(progress, [[0,1]]);
+  const r = await checkReadiness();
+  assert.equal(readinessPercent(r), 50);
+  assert.equal(offlineReady(r), false);
+  assert.equal(r.filesOk, false);
+  blocked = null;
+  e.bytes = "broken";
+  assert.equal(await syncLibrary(report), false);
+  assert.deepEqual(progress, [[0,1],[0,1]]);
+  e.bytes = pdf;
+  e.requests.length = 0;
+  assert.equal(await syncLibrary(report), true);
+  assert.deepEqual(downloads(e), ["/uploads/b.pdf"]);
+  assert.equal(offlineReady(await checkReadiness()), true);
+});
+
+test("Новая сборка и сбой обновления страницы сохраняют 100 PDF, но не дают ложной галочки", async t => {
+  const old = process.env.NEXT_PUBLIC_BUILD_ID;
+  const modules = ["../lib/library-cache.ts","../lib/cache-readiness.ts"].map(p => require.resolve(p));
+  const originals = modules.map(p => require.cache[p]);
+  t.after(() => {
+    if (old === undefined) delete process.env.NEXT_PUBLIC_BUILD_ID;
+    else process.env.NEXT_PUBLIC_BUILD_ID = old;
+    modules.forEach((p,i) => { require.cache[p] = originals[i]; });
+  });
+  const e = fixture();
+  e.songs = Array.from({length:100}, (_,i) => song("score" + i));
+  e.stacks[0].songs = e.songs.slice(0, 5);
+  assert.equal(await syncLibrary(), true);
+  e.requests.length = 0;
+  process.env.NEXT_PUBLIC_BUILD_ID = "new-build";
+  modules.forEach(p => { delete require.cache[p]; });
+  const lib = require(modules[0]);
+  const { checkReadiness: read, readinessPercent, offlineReady } = require(modules[1]);
+  const before = await read();
+  assert.equal(readinessPercent(before), 100);
+  assert.equal(before.pdfReady, 100);
+  assert.equal(offlineReady(before), false);
+  const progress = [];
+  const phases = new Set();
+  const stop = lib.subscribeLibrary(() => phases.add(lib.libraryStatus().phase));
+  t.after(stop);
+  e.errors.add("/songRead/score5");
+  assert.equal(await lib.syncLibrary((...values) => progress.push(values)), false);
+  const partial = await read();
+  assert.equal(readinessPercent(partial), 100);
+  assert.equal(offlineReady(partial), false);
+  assert.equal(partial.songs.filter(s => s.state !== "ok").length, 1);
+  assert.equal(await bytesAt("score5.pdf"), pdf);
+  assert.equal(buckets.get("pages").has("/songRead/score5"), true);
+  assert.equal(phases.has("updating"), true);
+  assert.equal(phases.has("downloading"), false);
+  assert.deepEqual(downloads(e), []);
+  e.errors.clear();
+  e.requests.length = 0;
+  assert.equal(await lib.syncLibrary((...values) => progress.push(values)), true);
+  assert.equal(offlineReady(await read()), true);
+  assert.deepEqual(downloads(e), []);
+  assert.deepEqual(progress, []);
+  assert.deepEqual(e.requests.filter(path => path.startsWith("/songRead/")), ["/songRead/score5","/songRead/score5"]);
+});
+
+test("Репертуар сохраняет порядок категорий, объединяет одинаковых авторов и не теряет записи без раздела", () => {
+  const { groupRepertoire, repertoireText, creditTags, songCredits } = require("../lib/repertoire.ts");
+  const a = { ...song("Яблоня"), author: "А", authorLyrics: "А", authorArrange: "В" };
+  const b = { ...song("Берёза"), author: "Б", authorLyrics: "Г" };
+  const list = [a, { ...song("Песня"), category: "old" }, b, { ...song("Кант"), category: "kant" }];
+  const groups = groupRepertoire(list, [
+    { key: "kant", name: "Канты" }, { key: "empty", name: "Пустая" }, { key: "other", name: "Другое" },
+  ]);
+  assert.equal(list[0], a);
+  assert.equal(repertoireText(groups, []), "Канты\n1. Кант\n\nДругое\n1. Берёза\n2. Яблоня\n\nБез категории\n1. Песня");
+  assert.deepEqual(songCredits(a, ["Слова"]), ["сл. А"]);
+  assert.deepEqual(songCredits(a, ["Музыка"]), ["муз. А"]);
+  assert.deepEqual(songCredits(a, ["Аранжировка"]), ["аранж. В"]);
+  assert.deepEqual(songCredits(a, creditTags), ["сл. и муз. А", "аранж. В"]);
+  assert.deepEqual(songCredits(b, creditTags), ["муз. Б", "сл. Г"]);
+  assert.equal(repertoireText([], creditTags), "");
+  assert.match(repertoireText(groups, creditTags), /2\. Яблоня\n   сл\. и муз\. А\n   аранж\. В/);
+});
+
+function clockForLibrary(t) {
+  const timers = new Map();
+  let n = 0;
+  t.mock.method(globalThis, "setTimeout", (fn, delay) => {
+    timers.set(++n, { fn, delay });
+    return n;
+  });
+  t.mock.method(globalThis, "clearTimeout", key => timers.delete(key));
+  return {
+    next(delay) {
+      assert.equal(timers.size, 1);
+      const [key, timer] = timers.entries().next().value;
+      assert.equal(timer.delay, delay);
+      timers.delete(key);
+      return timer.fn();
+    },
+    count: () => timers.size,
+  };
+}
+
+test("После обрыва самостоятельно догружается только нужный PDF, без кнопки и повторной загрузки остальных", async t => {
+  const { libraryScheduler } = require("../lib/library-scheduler.ts");
+  const e = fixture();
+  e.songs.push(song("b"));
+  e.errors.add("/uploads/b.pdf");
+  const clock = clockForLibrary(t);
+  const scheduler = libraryScheduler(() => syncLibrary(), () => {}, () => false, () => false);
+  scheduler.resume();
+  await clock.next(350);
+  assert.deepEqual(downloads(e).sort(), ["/uploads/a.pdf", "/uploads/b.pdf"]);
+  e.requests.length = 0;
+  e.errors.clear();
+  await clock.next(5000);
+  assert.deepEqual(downloads(e), ["/uploads/b.pdf"]);
+  assert.equal((await checkReadiness()).filesOk, true);
+  e.requests.length = 0;
+  await clock.next(120000);
+  assert.deepEqual(downloads(e), []);
+  scheduler.stop();
+  assert.equal(clock.count(), 0);
+});
+
+test("Повторы замедляются, возврат ускоряет проверку, нет параллельных очередей и таймеров после выхода", async t => {
+  const { libraryScheduler } = require("../lib/library-scheduler.ts");
+  const clock = clockForLibrary(t);
+  let hidden = false;
+  let storage = false;
+  let calls = 0;
+  const batches = [];
+  const scheduler = libraryScheduler(async () => { calls++; return false; },
+    ids => batches.push(ids), () => hidden, () => storage);
+  scheduler.resume();
+  for (const delay of [350, 5000, 15000, 45000, 120000]) await clock.next(delay);
+  hidden = true;
+  await clock.next(120000);
+  assert.equal(calls, 5);
+  hidden = false;
+  scheduler.resume();
+  const active = clock.next(350);
+  scheduler.recache("a");
+  scheduler.recache("b");
+  scheduler.change();
+  assert.equal(calls, 6);
+  await active;
+  storage = true;
+  await clock.next(0);
+  assert.deepEqual(batches.at(-1), ["a", "b"]);
+  await clock.next(120000);
+  scheduler.stop();
+  assert.equal(clock.count(), 0);
+});

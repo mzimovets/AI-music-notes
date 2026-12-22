@@ -44,6 +44,35 @@ interface Catalog {
 }
 type Progress = (done: number, total: number) => void;
 
+// Один источник состояния для фоновой синхронизации, индикатора и плашки.
+// Счётчик загрузки относится только к PDF, которые действительно нужны из сети.
+export type LibraryStatus = {
+  phase: "idle" | "checking" | "downloading" | "updating";
+  done: number;
+  total: number;
+  present: number;
+  files: number;
+  cycle: number;
+  changed?: boolean;
+  result?: "ok" | "unavailable" | "incomplete" | "storage";
+};
+const initialStatus: LibraryStatus = { phase: "idle", done: 0, total: 0, present: 0, files: 0, cycle: 0 };
+let status = initialStatus;
+const listeners = new Set<() => void>();
+export const libraryStatus = () => status;
+export const serverStatus = () => initialStatus;
+export function subscribeLibrary(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+function publish(changes: Partial<LibraryStatus>) {
+  status = { ...status, ...changes };
+  listeners.forEach(listener => listener());
+}
+function updatingPages() {
+  if (status.phase !== "updating") publish({ phase: "updating", changed: true });
+}
+
 function read<T>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; }
   catch { return fallback; }
@@ -52,8 +81,10 @@ function write(key: string, value: unknown) {
   localStorage.setItem(key, JSON.stringify(value));
 }
 
-export function snapshot(): Snapshot {
-  return read(SNAPSHOT, { songs: [], stacks: [] });
+export function snapshot(): Snapshot & { known: boolean } {
+  const data = read<Snapshot | null>(SNAPSHOT, null);
+  return data && Array.isArray(data.songs) && Array.isArray(data.stacks)
+    ? { ...data, known: true } : { songs: [], stacks: [], known: false };
 }
 function loadIndex(): Index {
   const legacy = read<{songs: Item[]}>("sw-cached-state-v5", { songs: [] });
@@ -163,6 +194,11 @@ async function lookup(name: string, url: string) {
   if (typeof caches === "undefined") return undefined;
   return (await caches.open(name)).match(url, options);
 }
+export async function fileState(filename: string, hash?: string | null) {
+  const hit = await lookup("uploads-cache", getUploadPath(filename));
+  if (!hit) return "missing";
+  return hash && hit.headers.get(STAMP) === hash ? "ok" : "stale";
+}
 export async function assetReady(url: string, revision?: string) {
   const hit = await lookup(bucket(url), url);
   return !!hit && (!revision || hit.headers.get(STAMP) === revision);
@@ -205,20 +241,32 @@ function stamped(bytes: ArrayBuffer, res: Response, version: string) {
   return new Response(bytes, { headers });
 }
 
-async function ensureAsset(url: string, version: string, hash?: string) {
+async function alreadyStored(url: string, version: string, hash?: string) {
   const name = bucket(url);
   const cache = await caches.open(name);
   const hit = await cache.match(url, options);
-  if (hit && hit.headers.get(STAMP) === version) return;
+  if (hit && hit.headers.get(STAMP) === version) return true;
   // Первая установка обновления поверх старого кэша: проверяем байты
   // на устройстве, не скачивая библиотеку второй раз.
   if (hit && hash && !hit.headers.has(STAMP)) {
     const bytes = await hit.arrayBuffer();
     if (await sha256(bytes) === hash) {
       await cache.put(url, stamped(bytes, hit, version));
-      return;
+      return true;
     }
   }
+  return false;
+}
+
+async function ensureAsset(url: string, version: string) {
+  if (await alreadyStored(url, version)) return;
+  updatingPages();
+  await downloadAsset(url, version);
+}
+
+async function downloadAsset(url: string, version: string, hash?: string) {
+  const name = bucket(url);
+  const cache = await caches.open(name);
   const res = await network(url);
   const bytes = await res.arrayBuffer();
   const head = new TextDecoder().decode(bytes.slice(0, 1024));
@@ -233,6 +281,7 @@ async function ensureAsset(url: string, version: string, hash?: string) {
 
 async function ensurePage(url: string, version: string) {
   if (await pageReady(url, version)) return;
+  updatingPages();
   const responses = await Promise.all(pageBuckets.map(async (name, i) => {
     const res = await network(url, i === 1);
     const type = res.headers.get("content-type") || "";
@@ -267,7 +316,7 @@ export async function mapLimited<T, R>(items: T[], fn: (item: T) => Promise<R>) 
 
 let lastSuccess = 0;
 export const recentlySynced = () => Date.now() - lastSuccess < 150000;
-async function sync(report: Progress) {
+async function sync() {
   const base = getBackendBaseUrl();
   const [scores, programs, categoriesOk] = await Promise.all([
     catalog(base, "song"), catalog(base, "stack"), fetchCategories(),
@@ -302,12 +351,13 @@ async function sync(report: Progress) {
     index.categories = categories;
   }
   const stored = saveLists(songs.accepted, stacks.accepted, removed);
+  if (!stored) quotaFailed = true;
   if (scores.legacy || programs.legacy || typeof caches === "undefined" ||
       !navigator.serviceWorker?.controller) return false;
   index.garbage = Array.from(garbage);
   write(INDEX, index);
   write(SNAPSHOT, { songs: songs.items, stacks: stacks.items });
-  lastSuccess = Date.now();
+  lastSuccess = categoriesOk && stored ? Date.now() : 0;
 
   let failed = !stored || !categoriesOk || songs.accepted.length !== songs.items.length ||
     stacks.accepted.length !== stacks.items.length;
@@ -318,25 +368,27 @@ async function sync(report: Progress) {
   const liveStacks = new Set(stacks.accepted.map(r => r._id));
   const jobs: (() => Promise<void>)[] = [];
   const files = new Map<string, () => Promise<void>>();
+  const pdfs = new Map<string, string>();
   const unavailable = new Set<string>();
+  const retained = new Map<string, string>();
   for (const song of songs.items) {
-    if (!liveSongs.has(song.id)) continue;
+    if (!liveSongs.has(song.id)) {
+      if (song.filename && song.fileHash) retained.set(song.filename, song.fileHash);
+      continue;
+    }
     const { filename, fileHash } = song;
     if (!filename || !fileHash) {
       if (filename) unavailable.add(filename);
       failed = true;
       continue;
     }
-    const url = getUploadPath(filename);
-    files.set(url, async () => {
-      try { await ensureAsset(url, fileHash, fileHash); }
-      catch (err) { unavailable.add(filename); throw err; }
-    });
+    pdfs.set(filename, fileHash);
   }
   for (const url of engine) files.set(url, () => ensureAsset(url, BUILD));
   for (const item of stacks.items) for (const url of item.meals || [])
     files.set(url, () => ensureAsset(url, BUILD));
-  for (const {image} of categories) if (image && /^\/(uploads|songs)\//.test(image) && !files.has(image))
+  const pdfPaths = new Set(Array.from(pdfs.keys(), getUploadPath));
+  for (const {image} of categories) if (image && /^\/(uploads|songs)\//.test(image) && !files.has(image) && !pdfPaths.has(image))
     files.set(image, () => ensureAsset(image, image.startsWith("/uploads/") ? "image" : BUILD));
 
   // Удаление выполняем только по серверной отметке, в том числе после
@@ -377,16 +429,55 @@ async function sync(report: Progress) {
     await ensurePage("/playlist/" + c.key, await categoryVersion(c, songs.items));
   });
 
-  let done = 0;
-  const total = jobs.length + files.size;
   const execute = async (job: () => Promise<void>) => {
-    try { await job(); } catch (e) { failed = true; console.warn("[Кэш]", e); }
-    report(++done, total);
+    try { await job(); } catch (e) {
+      failed = true;
+      if ((e as Error)?.name === "QuotaExceededError") quotaFailed = true;
+      console.warn("[Кэш]", e);
+    }
   };
+
+  // Сначала проверяем метки, в том числе старые копии без метки.
+  // Уже скачанные ноты, HTML, RSC и локальные проверки не входят в прогресс.
+  const downloads: (() => Promise<void>)[] = [];
+  let present = 0;
+  await batched(Array.from(pdfs), async ([filename, hash]) => {
+    const url = getUploadPath(filename);
+    await execute(async () => {
+      try {
+        if (await alreadyStored(url, hash, hash)) { present++; return; }
+      } catch (error) {
+        unavailable.add(filename);
+        throw error;
+      }
+      downloads.push(async () => {
+        try {
+          await downloadAsset(url, hash, hash);
+          // Только после проверки хеша и успешной записи на устройство.
+          publish({ done: status.done + 1 });
+        } catch (error) {
+          unavailable.add(filename);
+          throw error;
+        }
+      });
+    });
+  });
+  if (downloads.length) {
+    // Плата может знать лишь часть каталога. Пока загружаем новые ноты,
+    // учитываем и файлы, сохранённые при подключении к основному серверу.
+    await batched(Array.from(retained), async ([filename, hash]) => {
+      if (!pdfs.has(filename) && await fileState(filename, hash) === "ok") present++;
+    });
+    const filesCount = new Set(songs.items.map(s => s.filename).filter(Boolean)).size;
+    publish({ phase: "downloading", done: 0, total: downloads.length, present, files: filesCount });
+    await batched(downloads, execute);
+    updatingPages();
+  }
   await batched(Array.from(files.values()), execute);
   await batched(jobs, execute);
 
   const keep = new Set(Object.values(index.filenames).map(getUploadPath));
+  pdfPaths.forEach(url => keep.add(url));
   for (const c of categories) { keep.add(c.image); keep.add("/playlist/" + c.key); }
   for (const stack of stacks.items) for (const file of stack.files || []) keep.add(getUploadPath(file));
   for (const list of Object.values(index.stackFiles)) for (const file of list) keep.add(getUploadPath(file));
@@ -409,14 +500,35 @@ async function sync(report: Progress) {
 }
 
 let current: Promise<boolean> | undefined;
-export function syncLibrary(report: Progress = () => {}) {
-  if (current) return current;
-  const run = () => sync(report);
-  const job = navigator.locks ? navigator.locks.request("notes-library", run) : run();
-  current = job.catch(e => {
-    lastSuccess = 0;
-    console.warn("[Кэш] Проверка не завершена", e);
-    return false;
-  }).finally(() => { current = undefined; });
-  return current;
+let quotaFailed = false;
+export function syncLibrary(report?: Progress) {
+  if (!current) {
+    // Отложенный старт даёт всем одновременным вызовам одну очередь.
+    current = Promise.resolve().then(async () => {
+      quotaFailed = false;
+      publish({ ...initialStatus, phase: "checking", changed: false, cycle: status.cycle });
+      let result: LibraryStatus["result"];
+      try {
+        const ok = await (navigator.locks ? navigator.locks.request("notes-library", sync) : sync());
+        result = ok ? "ok" : quotaFailed ? "storage" : "incomplete";
+        if (!ok) lastSuccess = 0;
+        return ok;
+      } catch (e) {
+        lastSuccess = 0;
+        result = (e as Error)?.name === "QuotaExceededError" ? "storage" : "unavailable";
+        console.warn("[Кэш] Проверка не завершена", e);
+        return false;
+      } finally {
+        current = undefined;
+        publish({ phase: "idle", result, cycle: status.cycle + 1 });
+      }
+    });
+  }
+  if (!report) return current;
+  const notify = () => {
+    if (status.phase === "downloading") report(status.done, status.total);
+  };
+  const unsubscribe = subscribeLibrary(notify);
+  notify();
+  return current.finally(unsubscribe);
 }

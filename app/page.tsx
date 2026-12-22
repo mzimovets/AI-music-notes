@@ -398,7 +398,7 @@ export default function Home() {
         </Suspense>
       </section>
 
-      <CacheStats songsCount={allSongs.length} stacksCount={stacks.length} />
+      <CacheStats songs={allSongs} stacksCount={stacks.length} />
 
       {/* Готовность к работе без связи — маленькая полоса в углу,
           по нажатию перечень того, что скачано, а чего нет */}

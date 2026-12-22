@@ -71,6 +71,7 @@ import { StackIcon } from "@/components/icons/StackIcon";
 import { ListIcon } from "./icons/ListIcon";
 // import { EmptyIcon } from "../../../components/icons/EmptyIcon";
 import { EmptyIcon } from "@/components/icons/EmptyIcon";
+import { creditTags, songCredits } from "@/lib/repertoire";
 import { CopyIcon } from "./icons/CopyIcon";
 import DownloadIcon from "@/components/DownloadIcon";
 import SideButton from "./icons/SideButton";
@@ -251,38 +252,13 @@ export const Sidebar2 = ({ onPreview, forceVisible = true }: { onPreview: (song:
     const mainSongs = stackSongs.filter((song) => !song.isReserve);
     const reserveSongs = stackSongs.filter((song) => song.isReserve);
 
-    const songInfoText = (song) => {
-      const musicSelected = programSelected.includes("Музыка") && song.author;
-      const lyricsSelected =
-        programSelected.includes("Слова") && song.authorLyrics;
-      const arrangeSelected =
-        programSelected.includes("Аранжировка") && song.authorArrange;
-
-      const parts: string[] = [];
-
-      if (
-        musicSelected &&
-        lyricsSelected &&
-        song.author === song.authorLyrics
-      ) {
-        parts.push(`сл. и муз. ${song.author}`);
-      } else {
-        if (musicSelected) parts.push(`муз. ${song.author}`);
-        if (lyricsSelected) parts.push(`сл. ${song.authorLyrics}`);
-      }
-
-      if (arrangeSelected) parts.push(`аранж. ${song.authorArrange}`);
-
-      return parts;
-    };
-
     let text = "";
 
     if (mainSongs.length > 0) {
       text += "Программа:\n";
       mainSongs.forEach((song, idx) => {
         text += `${idx + 1}. ${song.name}\n`;
-        songInfoText(song).forEach((line) => {
+        songCredits(song, programSelected).forEach((line) => {
           text += `   ${line}\n`;
         });
       });
@@ -292,7 +268,7 @@ export const Sidebar2 = ({ onPreview, forceVisible = true }: { onPreview: (song:
       text += (mainSongs.length > 0 ? "\n" : "") + "Резерв:\n";
       reserveSongs.forEach((song, idx) => {
         text += `${idx + 1}. ${song.name}\n`;
-        songInfoText(song).forEach((line) => {
+        songCredits(song, programSelected).forEach((line) => {
           text += `   ${line}\n`;
         });
       });
@@ -621,7 +597,7 @@ export const Sidebar2 = ({ onPreview, forceVisible = true }: { onPreview: (song:
                 {activeTab === "program" && (
                   <>
                     <div className="mt-12 pt-1 flex items-center gap-2 flex-nowrap">
-                        {["Музыка", "Слова", "Аранжировка"].map((item) => (
+                        {creditTags.map((item) => (
                           <Chip
                             size="sm"
                             key={item}
@@ -694,20 +670,7 @@ export const Sidebar2 = ({ onPreview, forceVisible = true }: { onPreview: (song:
                                           {index + 1}. {song.name}
                                         </span>
                                         <span className="text-sm lg:text-base input-header text-default-500">
-                                          {(() => {
-                                            const musicOn = programSelected.includes("Музыка") && song.author;
-                                            const lyricsOn = programSelected.includes("Слова") && song.authorLyrics;
-                                            const arrangeOn = programSelected.includes("Аранжировка") && song.authorArrange;
-                                            const parts: string[] = [];
-                                            if (musicOn && lyricsOn && song.author === song.authorLyrics) {
-                                              parts.push(`сл. и муз. ${song.author}`);
-                                            } else {
-                                              if (musicOn) parts.push(`муз. ${song.author}`);
-                                              if (lyricsOn) parts.push(`сл. ${song.authorLyrics}`);
-                                            }
-                                            if (arrangeOn) parts.push(`аранж. ${song.authorArrange}`);
-                                            return parts.join(", ");
-                                          })()}
+                                          {songCredits(song, programSelected).join(", ")}
                                         </span>
                                       </div>
                                     ))}
@@ -733,20 +696,7 @@ export const Sidebar2 = ({ onPreview, forceVisible = true }: { onPreview: (song:
                                               {index + 1}. {song.name}
                                             </span>
                                             <span className="text-sm lg:text-base input-header text-default-500">
-                                              {(() => {
-                                                const musicOn = programSelected.includes("Музыка") && song.author;
-                                                const lyricsOn = programSelected.includes("Слова") && song.authorLyrics;
-                                                const arrangeOn = programSelected.includes("Аранжировка") && song.authorArrange;
-                                                const parts: string[] = [];
-                                                if (musicOn && lyricsOn && song.author === song.authorLyrics) {
-                                                  parts.push(`сл. и муз. ${song.author}`);
-                                                } else {
-                                                  if (musicOn) parts.push(`муз. ${song.author}`);
-                                                  if (lyricsOn) parts.push(`сл. ${song.authorLyrics}`);
-                                                }
-                                                if (arrangeOn) parts.push(`аранж. ${song.authorArrange}`);
-                                                return parts.join(", ");
-                                              })()}
+                                              {songCredits(song, programSelected).join(", ")}
                                             </span>
                                           </div>
                                         ))}

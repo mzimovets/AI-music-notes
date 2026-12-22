@@ -1,10 +1,9 @@
 "use client";
 
 import { getCategories } from "./categories-store";
-import { getUploadPath } from "./client-url";
 import {
   assetReady, pageReady, itemReady, engineReady, homeReady, categoryVersion,
-  snapshot, syncLibrary, recentlySynced, mapLimited,
+  snapshot, recentlySynced, mapLimited, fileState, type LibraryStatus,
 } from "./library-cache";
 
 export type ItemState = "ok" | "missing" | "stale";
@@ -14,69 +13,77 @@ export interface ReadinessItem {
   title: string;
   kind: "stack" | "song" | "category";
   state: ItemState;
-  /** Ноты без файла — отдельный случай: страница есть, а листа нет */
   fileMissing?: boolean;
+  file?: ItemState;
 }
 
 export interface Readiness {
-  checkedAt: number;
-  /** Удалось ли спросить сервер. Без связи сверяем с последним известным списком */
+  known: boolean;
   fresh: boolean;
   stacks: ReadinessItem[];
   songs: ReadinessItem[];
-  /** Разделы с картинками — их листают, чтобы найти ноту */
   categories: ReadinessItem[];
-  /** Движок pdf.js и его декодеры — без них не откроется ни одна нота */
   engineOk: boolean;
   homeOk: boolean;
-  /**
-   * Печать, скачивание и отправка берут тот же файл ноты, что и просмотр,
-   * поэтому работают ровно тогда, когда скачаны все листы
-   */
   filesOk: boolean;
+  pdfReady: number;
+  pdfTotal: number;
   ready: number;
   total: number;
 }
 
-// Индикатор проверяет те же версии и те же хранилища, что и загрузчик.
-// В частности, HTML и RSC не подменяют друг друга.
 export async function checkReadiness(): Promise<Readiness> {
   const data = snapshot();
+  const build = process.env.NEXT_PUBLIC_BUILD_ID || "dev";
+  // Один PDF может входить в несколько записей. Смотрим метку один раз,
+  // отдельно от HTML и RSC. Новая сборка меняет страницы, но не метку PDF.
+  const files = new Map<string, Promise<ItemState>>();
   const songs = await mapLimited(data.songs, async (s): Promise<ReadinessItem> => {
-    const fileMissing = !s.filename || !await assetReady(getUploadPath(s.filename));
-    const valid = !fileMissing && s.fileHash !== null &&
-      await assetReady(getUploadPath(s.filename!), s.fileHash);
-    const ok = valid && await itemReady(s, "song");
-    return { id: s.id, title: s.title, kind: "song", fileMissing,
-      state: ok ? "ok" : fileMissing ? "missing" : "stale" };
+    let file: ItemState = "missing";
+    if (s.filename) {
+      const check = files.get(s.filename) ?? fileState(s.filename, s.fileHash);
+      files.set(s.filename, check);
+      file = await check;
+    }
+    const state = file === "ok" && !await itemReady(s, "song") ? "stale" : file;
+    return { id: s.id, title: s.title, kind: "song", state, file, fileMissing: file === "missing" };
   });
-  const readyFiles = new Set(data.songs.filter((_, i) => songs[i].state === "ok").map(s => s.filename));
+  const readyFiles = new Set<string>();
+  data.songs.forEach((s, i) => {
+    if (s.filename && songs[i].file === "ok") readyFiles.add(s.filename);
+  });
   const stacks = await mapLimited(data.stacks, async (s): Promise<ReadinessItem> => {
-    const files = (s.files || []).every(filename => readyFiles.has(filename));
-    const meals = await Promise.all((s.meals || []).map(url => assetReady(url, process.env.NEXT_PUBLIC_BUILD_ID || "dev")));
-    const ok = files && meals.every(Boolean) && await itemReady(s, "stack");
-    return { id: s.id, title: s.title, kind: "stack", state: ok ? "ok" : "missing" };
+    const hasFiles = (s.files || []).every(filename => readyFiles.has(filename));
+    const meals = await Promise.all((s.meals || []).map(url => assetReady(url, build)));
+    const complete = hasFiles && meals.every(Boolean);
+    return { id: s.id, title: s.title, kind: "stack",
+      state: !complete ? "missing" : await itemReady(s, "stack") ? "ok" : "stale" };
   });
   const categories = await mapLimited(getCategories(), async (c): Promise<ReadinessItem> => {
-    const missing = !!c.image && !await assetReady(c.image);
+    const missing = !!c.image && !await assetReady(c.image, c.image.startsWith("/uploads/") ? "image" : build);
     const ok = !!globalThis.crypto?.subtle && !missing && await pageReady("/playlist/" + c.key, await categoryVersion(c, data.songs));
-    return { id: c.key, title: c.name, kind: "category", state: ok ? "ok" : "missing", fileMissing: missing };
+    return { id: c.key, title: c.name, kind: "category", state: ok ? "ok" : missing ? "missing" : "stale", fileMissing: missing };
   });
   const engineOk = await engineReady();
   const homeOk = await homeReady();
   const items = [...songs, ...stacks, ...categories];
-  return { checkedAt: Date.now(), fresh: recentlySynced(), stacks, songs, categories, engineOk, homeOk,
-    filesOk: songs.every(s => !s.fileMissing),
+  return { known: data.known, fresh: recentlySynced(), stacks, songs, categories, engineOk, homeOk,
+    filesOk: data.known && songs.every(s => s.file === "ok"),
+    pdfReady: readyFiles.size, pdfTotal: files.size,
     ready: items.filter(i => i.state === "ok").length + Number(engineOk) + Number(homeOk),
     total: items.length + 2 };
 }
 
-export async function repairReadiness(_r: Readiness, progress?: (done: number, total: number) => void) {
-  return syncLibrary(progress);
+// Процент имеет один смысл — доля сохранённых PDF из известного каталога.
+// Готовность всего приложения обозначаем только галочкой.
+export function readinessPercent(r: Readiness | null, sync?: LibraryStatus): number {
+  const live = sync && sync.total > 0;
+  const total = live ? sync.files : r?.pdfTotal ?? 0;
+  const done = live ? sync.present + sync.done : r?.pdfReady ?? 0;
+  if (!total) return 0;
+  return done >= total ? 100 : Math.min(99, Math.round(100 * done / total));
 }
 
-/** Всё ли на месте — коротко, для маленькой полосы на главной */
-export function readinessPercent(r: Readiness | null): number {
-  if (!r || r.total === 0) return 0;
-  return Math.round((r.ready / r.total) * 100);
+export function offlineReady(r: Readiness | null) {
+  return !!r?.known && r.filesOk && r.ready === r.total;
 }
