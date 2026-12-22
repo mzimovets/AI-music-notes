@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Modal, ModalBody, ModalContent, ModalHeader } from "@heroui/modal";
 import {
-  checkReadiness, readinessMode, readinessPercent, type Readiness, type ReadinessItem,
+  checkReadiness, readinessMode, readinessPercent, stageProgress, type Readiness, type ReadinessItem,
 } from "@/lib/cache-readiness";
 import { libraryStatus, serverStatus, subscribeLibrary } from "@/lib/library-cache";
 import styles from "./CacheReadiness.module.css";
@@ -51,7 +51,7 @@ export function CacheReadiness() {
   useEffect(() => { void refresh(); }, [sync.cycle, refresh]);
   const mode = readinessMode(readiness, sync, checkedCycle, error);
   const complete = mode === "ready";
-  const background = mode === "update";
+  const progress = stageProgress(sync);
   const settling = checkedCycle !== sync.cycle;
   const live = (sync.phase !== "idle" || settling) && sync.total > 0;
   const total = live ? sync.files : readiness?.pdfTotal ?? 0;
@@ -60,8 +60,15 @@ export function CacheReadiness() {
   const known = !!readiness?.known || live;
   const color = complete ? "#258157" : mode === "error" || mode === "partial" ? "#B45309" : "#99704B";
   const summary = total ? `PDF на устройстве · ${saved} из ${total}` : known ? "В списке нет PDF" : "Библиотека нот";
-  const detail = mode === "download" ? `Сохраняем новые и изменённые PDF · ${sync.done} из ${sync.total}`
-    : background ? "Обновляем страницы и материалы приложения. Дождитесь галочки перед отключением сети."
+  const caption = progress?.title ?? (
+    complete ? ""
+    : mode === "error" ? sync.result === "storage" ? "Не хватает места" : "Ошибка обновления"
+    : mode === "check" ? "Проверяем данные…"
+    : mode === "wait" ? "Ждём подключения"
+    : "Сохранено не всё"
+  );
+  const counter = progress && `${progress.done} из ${progress.total} · осталось ${progress.remaining}`;
+  const detail = progress ? `${progress.title} · ${progress.percent}% · ${counter}`
     : error ? "Не удалось проверить память устройства. Повторим автоматически."
     : sync.result === "storage" ? "Не удалось записать данные. Проверьте свободное место на устройстве."
     : sync.phase === "checking" || settling ? "Проверяем сохранённые данные…"
@@ -71,32 +78,33 @@ export function CacheReadiness() {
     : complete ? ""
     : readiness?.filesOk ? "Файлы нот на месте. Страницы обновятся автоматически."
     : "Часть нот ещё не сохранена. Догрузим их автоматически.";
-  const showNumber = mode === "download" || (mode === "partial" && total > 0 && saved < total);
-  const length = complete ? 100 : background ? 28 : percent;
+  const showNumber = !!progress || (mode === "partial" && total > 0 && saved < total);
+  const length = complete ? 100 : progress?.percent ?? (showNumber ? percent : 0);
 
   return (
     <>
       <button type="button" onClick={() => { setOpen(true); void refresh(); }}
-        aria-label="Готовность к работе без связи" aria-haspopup="dialog"
+        aria-label={caption || "Готовность к работе без связи"} aria-haspopup="dialog"
+        aria-description={detail || summary}
         title={detail ? summary + ". " + detail : summary}
         className="fixed bottom-6 right-6 z-40 grid size-12 place-items-center rounded-full bg-white/95 shadow-md">
-        <svg width="48" height="48" viewBox="0 0 48 48" aria-hidden="true"
-          className={background ? styles.spinner : undefined}>
-          <circle cx="24" cy="24" r="20" fill="none" stroke="#EDE7E0" strokeWidth="3.5" />
-          <circle key={mode} cx="24" cy="24" r="20" fill="none"
-            transform="rotate(-90 24 24)" stroke={color} strokeWidth="3.5" strokeLinecap="round"
-            opacity={length ? 1 : 0} strokeDasharray={RING_LENGTH}
-            strokeDashoffset={RING_LENGTH * (1 - length / 100)} className={mode === "download" ? styles.progress : undefined} />
-        </svg>
+        {mode === "check" ? (
+          <svg width="48" height="48" viewBox="0 0 48 48" aria-hidden="true" className={styles.spinner}>
+            <path d="M6.68 14a20 20 0 0 1 34.64 0" fill="none" stroke={color} strokeWidth="3.5" strokeLinecap="round" />
+          </svg>
+        ) : (
+          <svg width="48" height="48" viewBox="0 0 48 48" aria-hidden="true">
+            <circle cx="24" cy="24" r="20" fill="none" stroke="#EDE7E0" strokeWidth="3.5" />
+            <circle key={mode} cx="24" cy="24" r="20" fill="none"
+              transform="rotate(-90 24 24)" stroke={color} strokeWidth="3.5" strokeLinecap="round"
+              opacity={length ? 1 : 0} strokeDasharray={RING_LENGTH}
+              strokeDashoffset={RING_LENGTH * (1 - length / 100)} className={progress ? styles.progress : undefined} />
+          </svg>
+        )}
         {complete ? (
           <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="absolute">
             <path d="m4.5 12.5 5 5 10-11" stroke={color} strokeWidth="2.6" strokeLinecap="round"
               strokeLinejoin="round" className={styles.check} />
-          </svg>
-        ) : background ? (
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="absolute">
-            <path d="M7 18.5h10a4.5 4.5 0 0 0 1.5-8.74A6.75 6.75 0 0 0 5.3 9.3 4.75 4.75 0 0 0 7 18.5Z"
-              stroke={color} strokeWidth="1.7" strokeLinejoin="round" />
           </svg>
         ) : mode === "wait" ? (
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"
@@ -104,9 +112,15 @@ export function CacheReadiness() {
             <circle cx="12" cy="12" r="9" />
             <path d="M12 7v5l3 2" />
           </svg>
-        ) : (
+        ) : mode !== "check" && (
           <span className="absolute card-header tabular-nums" style={{ color, fontSize: showNumber ? 11 : 18 }}>
-            {showNumber ? percent + "%" : mode === "check" ? "…" : "!"}
+            {showNumber ? length + "%" : "!"}
+          </span>
+        )}
+        {caption && (
+          <span className={`${styles.caption} input-header`} aria-hidden="true">
+            <span className="font-bold">{caption}</span>
+            {counter && <span className={styles.counter}>{counter}</span>}
           </span>
         )}
       </button>
@@ -125,7 +139,14 @@ export function CacheReadiness() {
                   <div className="h-full rounded-full transition-[width]" style={{ width: percent + "%", background: color }} />
                 </div>
               )}
-              {detail && <p role="status" className="mt-3 text-sm text-[#745032]">{detail}</p>}
+              {progress ? (
+                <div className="mt-3 border-t border-black/5 pt-3 text-[#745032]">
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span>{progress.title}</span><span>{progress.percent}%</span>
+                  </div>
+                  <span className="text-xs tabular-nums">{counter}</span>
+                </div>
+              ) : detail && <p role="status" className="mt-3 text-sm text-[#745032]">{detail}</p>}
             </div>
             <p className="text-xs text-default-500">
               {readiness?.fresh && sync.result !== "unavailable" ? "Каталог недавно сверен с сервером."

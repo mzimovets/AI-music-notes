@@ -74,7 +74,7 @@ export async function checkReadiness(): Promise<Readiness> {
     total: items.length + 2 };
 }
 
-// Процент имеет один смысл — доля сохранённых PDF из известного каталога.
+// В подробностях сохраняем долю всех PDF, доступных на устройстве.
 // Готовность всего приложения обозначаем только галочкой.
 export function readinessPercent(r: Readiness | null, sync?: LibraryStatus): number {
   const live = sync && sync.total > 0;
@@ -100,4 +100,19 @@ export function readinessMode(r: Readiness | null, sync: LibraryStatus, checkedC
   if (offlineReady(r)) return "ready";
   if (!r?.known || sync.result === "unavailable") return "wait";
   return "partial";
+}
+
+// Знаменатель этапа фиксируется до первой загрузки. У проверки каталога
+// и финальной сверки нет измеримого процента и нет расчётного таймера.
+export function stageProgress(sync: LibraryStatus) {
+  const pdf = sync.phase === "downloading";
+  if (!pdf && sync.phase !== "updating") return null;
+  const total = pdf ? sync.total : sync.updates;
+  const done = pdf ? sync.done : sync.updated;
+  if (!total) return null;
+  return {
+    title: pdf ? "Сохраняем ноты" : "Обновляем приложение",
+    done, total, remaining: total - done,
+    percent: Math.floor(100 * done / total),
+  };
 }

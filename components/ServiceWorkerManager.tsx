@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { addToast } from "@heroui/react";
 import { processOfflineQueue } from "@/lib/offline-sync";
@@ -188,6 +189,7 @@ export function ServiceWorkerManager() {
 // Никакой плашки для сверки каталога или обновления страниц. При короткой
 // догрузке не мелькаем, при долгой оставляем доступ к кнопке подробностей.
 function DownloadStatus() {
+  const pathname = usePathname();
   const state = useSyncExternalStore(subscribeLibrary, libraryStatus, serverStatus);
   const [visible, setVisible] = useState(false);
   const loading = state.phase === "downloading";
@@ -196,7 +198,8 @@ function DownloadStatus() {
     const timer = setTimeout(() => setVisible(true), 700);
     return () => clearTimeout(timer);
   }, [loading]);
-  if (!loading || !visible) return null;
+  // На главной прогресс уже показан рядом с кольцом.
+  if (pathname === "/" || !loading || !visible) return null;
   return (
     <div role="status" className="input-header pointer-events-none fixed bottom-7 right-20 z-40 rounded-2xl bg-white/95 px-4 py-2 text-xs text-[#7D5E42] shadow-lg">
       Сохраняем PDF · {state.done} из {state.total}

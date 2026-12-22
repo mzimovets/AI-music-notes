@@ -1,10 +1,10 @@
 @media (prefers-reduced-motion: no-preference) {
-  .progress {
-    transition: stroke-dashoffset 480ms cubic-bezier(.22, .7, .25, 1), stroke 240ms ease;
+  .spinner {
+    animation: spin 1.65s linear infinite;
   }
 
-  .spinner {
-    animation: spin 1.8s linear infinite;
+  .progress {
+    transition: stroke-dashoffset 480ms cubic-bezier(.22, .7, .25, 1), stroke 240ms ease;
   }
 
   .check {
@@ -20,4 +20,48 @@
 @keyframes draw {
   from { stroke-dashoffset: 23; }
   to { stroke-dashoffset: 0; }
+}
+
+.caption {
+  position: absolute;
+  right: calc(100% + 8px);
+  bottom: 0;
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  min-height: 48px;
+  width: max-content;
+  max-width: calc(100vw - 164px);
+  padding: 7px 14px;
+  border-radius: 16px;
+  color: #60432d;
+  background: #fffdf9fa;
+  box-shadow: 0 2px 12px #60422720;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.3;
+  animation: appear 180ms ease-out 350ms backwards;
+}
+
+.counter {
+  font-size: 12px;
+  color: #785739;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes appear {
+  from { opacity: 0; visibility: hidden; }
+  to { opacity: 1; visibility: visible; }
+}
+
+@media (max-width: 359px) {
+  .caption {
+    right: 0;
+    bottom: calc(100% + 8px);
+    max-width: calc(100vw - 48px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caption { animation-duration: 0s; }
 }

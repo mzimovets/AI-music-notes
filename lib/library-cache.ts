@@ -52,11 +52,14 @@ export type LibraryStatus = {
   total: number;
   present: number;
   files: number;
+  // Обновление страниц и ресурсов — отдельный этап после PDF.
+  updated: number;
+  updates: number;
   cycle: number;
   changed?: boolean;
   result?: "ok" | "unavailable" | "incomplete" | "storage";
 };
-const initialStatus: LibraryStatus = { phase: "idle", done: 0, total: 0, present: 0, files: 0, cycle: 0 };
+const initialStatus: LibraryStatus = { phase: "idle", done: 0, total: 0, present: 0, files: 0, updated: 0, updates: 0, cycle: 0 };
 let status = initialStatus;
 const listeners = new Set<() => void>();
 export const libraryStatus = () => status;
@@ -69,10 +72,6 @@ function publish(changes: Partial<LibraryStatus>) {
   status = { ...status, ...changes };
   listeners.forEach(listener => listener());
 }
-function updatingPages() {
-  if (status.phase !== "updating") publish({ phase: "updating", changed: true });
-}
-
 function read<T>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; }
   catch { return fallback; }
@@ -258,12 +257,6 @@ async function alreadyStored(url: string, version: string, hash?: string) {
   return false;
 }
 
-async function ensureAsset(url: string, version: string) {
-  if (await alreadyStored(url, version)) return;
-  updatingPages();
-  await downloadAsset(url, version);
-}
-
 async function downloadAsset(url: string, version: string, hash?: string) {
   const name = bucket(url);
   const cache = await caches.open(name);
@@ -279,9 +272,7 @@ async function downloadAsset(url: string, version: string, hash?: string) {
   if (name === "uploads-cache") forgetPdf(url);
 }
 
-async function ensurePage(url: string, version: string) {
-  if (await pageReady(url, version)) return;
-  updatingPages();
+async function downloadPage(url: string, version: string) {
   const responses = await Promise.all(pageBuckets.map(async (name, i) => {
     const res = await network(url, i === 1);
     const type = res.headers.get("content-type") || "";
@@ -367,7 +358,7 @@ async function sync() {
   const liveSongs = new Set(songs.accepted.map(r => r._id));
   const liveStacks = new Set(stacks.accepted.map(r => r._id));
   const jobs: (() => Promise<void>)[] = [];
-  const files = new Map<string, () => Promise<void>>();
+  const files = new Map<string, string>();
   const pdfs = new Map<string, string>();
   const unavailable = new Set<string>();
   const retained = new Map<string, string>();
@@ -384,12 +375,12 @@ async function sync() {
     }
     pdfs.set(filename, fileHash);
   }
-  for (const url of engine) files.set(url, () => ensureAsset(url, BUILD));
+  for (const url of engine) files.set(url, BUILD);
   for (const item of stacks.items) for (const url of item.meals || [])
-    files.set(url, () => ensureAsset(url, BUILD));
+    files.set(url, BUILD);
   const pdfPaths = new Set(Array.from(pdfs.keys(), getUploadPath));
   for (const {image} of categories) if (image && /^\/(uploads|songs)\//.test(image) && !files.has(image) && !pdfPaths.has(image))
-    files.set(image, () => ensureAsset(image, image.startsWith("/uploads/") ? "image" : BUILD));
+    files.set(image, image.startsWith("/uploads/") ? "image" : BUILD);
 
   // Удаление выполняем только по серверной отметке, в том числе после
   // переподключения или долгого отсутствия. Изменения из очереди ждут сервера.
@@ -405,28 +396,50 @@ async function sync() {
     }
   }
 
-  jobs.push(() => ensurePage("/", BUILD));
+  // Сначала проверяем метки, чтобы заранее знать точное число обновлений.
+  // Страница засчитывается один раз после записи обеих частей (HTML и RSC).
+  const assets: (() => Promise<void>)[] = [];
+  const pages: (() => Promise<void>)[] = [];
+  let updates = 0;
+  const savedUpdate = () => publish({ updated: status.updated + 1 });
+  async function planPages(urls: string[], version: string, onReady?: () => void) {
+    const missing: string[] = [];
+    for (const url of urls) if (!await pageReady(url, version)) missing.push(url);
+    if (!missing.length) { onReady?.(); return; }
+    updates += missing.length;
+    pages.push(async () => {
+      for (const url of missing) {
+        await downloadPage(url, version);
+        savedUpdate();
+      }
+      // Старый PDF нужен до успешной замены всех страниц записи.
+      onReady?.();
+    });
+  }
+
+  jobs.push(() => planPages(["/"], BUILD));
   for (const song of songs.items) {
     if (!liveSongs.has(song.id)) continue;
     jobs.push(async () => {
-      if (!song.filename || unavailable.has(song.filename)) return;
-      for (const url of routes(song, "song")) await ensurePage(url, pageVersion(song));
-      const old = index.filenames[song.id];
-      if (old && old !== song.filename) garbage.add(getUploadPath(old));
-      index.filenames[song.id] = song.filename;
+      const filename = song.filename;
+      if (!filename || unavailable.has(filename)) return;
+      await planPages(routes(song, "song"), pageVersion(song), () => {
+        const old = index.filenames[song.id];
+        if (old && old !== filename) garbage.add(getUploadPath(old));
+        index.filenames[song.id] = filename;
+      });
     });
   }
   for (const stack of stacks.items) if (liveStacks.has(stack.id)) jobs.push(async () => {
     if (stack.files?.some(f => unavailable.has(f))) return;
-    for (const url of routes(stack, "stack")) await ensurePage(url, pageVersion(stack));
-    // Сохраняем зависимости последней рабочей программы даже при нескольких
-    // неудачных попытках подряд и перезапусках между ними.
-    index.stackFiles[stack.id] = stack.files || [];
+    await planPages(routes(stack, "stack"), pageVersion(stack), () => {
+      index.stackFiles[stack.id] = stack.files || [];
+    });
   });
   for (const c of categories) if (categoriesOk) jobs.push(async () => {
     if (scores.docs.some(s => s.category === c.key && removed.has("song/" + s._id))) return;
     if (songs.items.some(s => s.category === c.key && !liveSongs.has(s.id))) return;
-    await ensurePage("/playlist/" + c.key, await categoryVersion(c, songs.items));
+    await planPages(["/playlist/" + c.key], await categoryVersion(c, songs.items));
   });
 
   const execute = async (job: () => Promise<void>) => {
@@ -471,13 +484,23 @@ async function sync() {
     const filesCount = new Set(songs.items.map(s => s.filename).filter(Boolean)).size;
     publish({ phase: "downloading", done: 0, total: downloads.length, present, files: filesCount });
     await batched(downloads, execute);
-    // Даже после восстановления PDF все страницы могут уже быть на месте.
-    // Только ensurePage/ensureAsset открывают фазу реального обновления.
     publish({ phase: "checking", changed: true });
   }
-  await batched(Array.from(files.values()), execute);
+  await batched(Array.from(files), ([url, version]) => execute(async () => {
+    if (await alreadyStored(url, version)) return;
+    assets.push(async () => {
+      await downloadAsset(url, version);
+      savedUpdate();
+    });
+  }));
   await batched(jobs, execute);
-  if (status.phase === "updating") publish({ phase: "checking" });
+  updates += assets.length;
+  if (updates) {
+    publish({ phase: "updating", updated: 0, updates, changed: true });
+    await batched(assets, execute);
+    await batched(pages, execute);
+    publish({ phase: "checking" });
+  }
 
   const keep = new Set(Object.values(index.filenames).map(getUploadPath));
   pdfPaths.forEach(url => keep.add(url));

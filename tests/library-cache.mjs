@@ -480,3 +480,88 @@ test("Проверка, ожидание, ошибка и работа без с
   assert.equal(mode(full, {phase:"downloading"}), "download");
   assert.equal(mode(full, {phase:"updating"}), "update");
 });
+
+test("Индикатор считает только текущую догрузку и отдельно проверенные страницы", async t => {
+  const { libraryStatus, subscribeLibrary } = require("../lib/library-cache.ts");
+  const { stageProgress, readinessPercent } = require("../lib/cache-readiness.ts");
+  const e = fixture();
+  e.songs = Array.from({length:158}, (_, i) => song("score" + i));
+  e.stacks = [];
+  assert.equal(await syncLibrary(), true);
+  const seen = [];
+  t.after(subscribeLibrary(() => {
+    const s = libraryStatus();
+    const p = stageProgress(s);
+    if (p) seen.push([s.phase,p.done,p.total,p.percent,p.remaining,readinessPercent(null,s)]);
+  }));
+  await buckets.get("uploads-cache").delete("/uploads/score7.pdf");
+  assert.equal(await syncLibrary(), true);
+  assert.deepEqual(seen, [
+    ["downloading",0,1,0,1,99],
+    ["downloading",1,1,100,0,100],
+  ]);
+  assert.equal(stageProgress(libraryStatus()), null);
+  seen.length = 0;
+  e.stacks.push({_id:"s",docType:"stack",songs:[e.songs[0]],updatedAt:2});
+  e.requests.length = 0;
+  assert.equal(await syncLibrary(), true);
+  assert.deepEqual(downloads(e), []);
+  assert.deepEqual(seen.map(a=>a.slice(0,5)), [
+    ["updating",0,2,0,2], ["updating",1,2,50,1], ["updating",2,2,100,0],
+  ]);
+  seen.length = 0;
+  assert.equal(await syncLibrary(), true);
+  assert.deepEqual(seen, []);
+});
+
+test("Ошибка записи RSC не добавляет процент. При повторе остаётся только пропущенная страница", async t => {
+  const { libraryStatus, subscribeLibrary } = require("../lib/library-cache.ts");
+  const { stageProgress } = require("../lib/cache-readiness.ts");
+  const e = fixture();
+  await syncLibrary();
+  const updates = [];
+  t.after(subscribeLibrary(() => {
+    const s = libraryStatus();
+    if (s.phase !== "updating") return;
+    const p = stageProgress(s);
+    updates.push([p.done,p.total,p.percent]);
+  }));
+  const rsc = buckets.get("pages-rsc-app");
+  const put = rsc.put.bind(rsc);
+  rsc.put = async (key, response) => {
+    if (requestPath(key) === "/stackView/s") throw Error("Нет места для RSC");
+    await put(key,response);
+  };
+  e.stacks[0].updatedAt++;
+  assert.equal(await syncLibrary(), false);
+  assert.deepEqual(updates, [[0,2,0],[1,2,50]]);
+  assert.equal(stageProgress(libraryStatus()), null);
+  rsc.put = put;
+  updates.length = 0;
+  assert.equal(await syncLibrary(), true);
+  assert.deepEqual(updates, [[0,1,0],[1,1,100]]);
+});
+
+test("В прогрессе не смешиваются скачанные PDF и материалы приложения", async t => {
+  const { libraryStatus, subscribeLibrary } = require("../lib/library-cache.ts");
+  const { stageProgress } = require("../lib/cache-readiness.ts");
+  const e = fixture();
+  const stages = {downloading:[],updating:[]};
+  t.after(subscribeLibrary(() => {
+    const s = libraryStatus();
+    const p = stageProgress(s);
+    if (p) stages[s.phase].push(p);
+  }));
+  assert.equal(await syncLibrary(), true);
+  const paths = new Set(e.requests.filter(url => !["/songs","/stacks","/categories","/api/auth/session","/uploads/a.pdf"].includes(url)));
+  assert.equal(stages.downloading[0].total, 1);
+  assert.equal(stages.updating.length, paths.size+1);
+  stages.updating.forEach((p,i) => {
+    assert.equal(p.total, paths.size);
+    assert.equal(p.done, i);
+    assert.equal(p.percent, Math.floor(100*i/paths.size));
+  });
+  assert.equal(stageProgress({phase:"updating",updated:499,updates:500}).percent,99);
+  assert.equal(stageProgress({phase:"checking"}), null);
+  assert.equal(stageProgress({phase:"idle"}), null);
+});
