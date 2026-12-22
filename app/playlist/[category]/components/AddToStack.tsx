@@ -24,13 +24,14 @@ function operationId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
-export type AddedSong = { name: string; stack: string; created: boolean };
+export type AddedSong = { id: string; published: boolean; isReserve: boolean; name: string; stack: string; created: boolean };
 
 export function AddToStack({ song, onClose, onAdded }: {
   song: ServerSong;
   onClose: () => void;
   onAdded: (value: AddedSong) => void;
 }) {
+  const [isReserve, setReserve] = useState(false);
   const [choices, setChoices] = useState<Choice[]>();
   const [filter, setFilter] = useState("");
   const [repeat, setRepeat] = useState<Choice>();
@@ -74,7 +75,7 @@ export function AddToStack({ song, onClose, onAdded }: {
       const response = await fetch(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json" },
         signal: AbortSignal.timeout(24000),
-        body: JSON.stringify({ ...target, songId: song._id, instanceId: request.current }),
+        body: JSON.stringify({ ...target, isReserve, songId: song._id, instanceId: request.current }),
       });
       const result = await response.json();
       if (result.duplicate && "stackId" in target) {
@@ -86,8 +87,12 @@ export function AddToStack({ song, onClose, onAdded }: {
         setProblem(result.error || "Не удалось добавить песню.");
         return;
       }
+      if (!!result.isReserve !== isReserve) {
+        setProblem("Версия сервера изменилась. Проверьте раздел в стопке и обновите приложение.");
+        return;
+      }
       void recacheStack(result.id);
-      onAdded({ name: song.name, stack: result.name, created: "newName" in target });
+      onAdded({ id: result.id, published: !!result.published, isReserve, name: song.name, stack: result.name, created: "newName" in target });
       onClose();
     } catch {
       setProblem("Сервер не подтвердил сохранение. Проверьте соединение и повторите попытку.");
@@ -97,13 +102,29 @@ export function AddToStack({ song, onClose, onAdded }: {
     }
   }
 
+  const destination = (
+    <div role="group" aria-label="Куда добавить песню"
+      className="input-header grid w-full grid-cols-2 gap-1 rounded-full bg-[#F0E7DE] p-1 text-sm">
+      {["Основной список", "Резерв"].map((label, index) => {
+        const selected = isReserve === (index === 1);
+        return (
+          <button type="button" key={label} aria-pressed={selected} disabled={!!pending}
+            className={`min-h-10 rounded-full px-1 text-[13px] font-medium transition-colors sm:text-sm ${selected
+              ? "bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white shadow-sm"
+              : "text-[#795A40] hover:bg-white/50"}`}
+            onClick={() => setReserve(index === 1)}>{label}</button>
+        );
+      })}
+    </div>
+  );
+
   if (creating) return (
     <StackAddModal isOpen onClose={() => {
       if (busy.current) return;
       setProblem("");
       setCreating(false);
     }}
-      firstSong={{ name: song.name, onCreate: newName => save({ newName }), error: problem, busy: !!pending }} />
+      firstSong={{ name: song.name, destination, onCreate: newName => save({ newName }), error: problem, busy: !!pending }} />
   );
 
   const visible = choices?.filter(item => item.name.toLowerCase().includes(filter.trim().toLowerCase()));
@@ -120,6 +141,7 @@ export function AddToStack({ song, onClose, onAdded }: {
           </span>
           <span className="font-header">{repeat ? "Добавить ещё раз?" : "Добавить в стопку"}</span>
           <span className="input-header text-sm text-default-500 break-words max-w-full">«{song.name}»</span>
+          {choices && destination}
         </ModalHeader>
         <ModalBody className="input-header gap-3 px-5 pb-4">
           {!choices && !problem && <Spinner label="Получаем стопки…" color="default" className="py-5" />}
@@ -177,7 +199,7 @@ export function AddToStack({ song, onClose, onAdded }: {
           <ModalFooter className="input-header justify-center px-5 pb-5 pt-1">
             <Button radius="full" isDisabled={!!pending}
               className="h-auto min-h-12 w-full whitespace-normal bg-gradient-to-r from-[#BD9673] to-[#7D5E42] py-2 text-white shadow-md"
-              startContent={<AddSongStackIcon className="shrink-0" />}
+              startContent={<AddSongStackIcon className="size-5 shrink-0" />}
               onPress={() => { setProblem(""); setCreating(true); }}>
               {choices.length ? "Создать новую стопку" : "Создать стопку и добавить песню"}
             </Button>

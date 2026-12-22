@@ -3,6 +3,7 @@
 import { Pagination } from "@heroui/react";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ServerSong } from "@/lib/types";
 import { usePlaylistContext } from "../PlaylistContextProvider";
@@ -46,10 +47,11 @@ export const SongsTable = () => {
   const { songsResponse, searchValue, view } = usePlaylistContext();
   const list = view.mode === "list";
   const [selected, setSelected] = useState<ServerSong | null>(null);
+  const reduceMotion = useReducedMotion();
   const [notice, setNotice] = useState<AddedSong | null>(null);
   useEffect(() => {
     if (!notice) return;
-    const timer = setTimeout(() => setNotice(null), 3600);
+    const timer = setTimeout(() => setNotice(null), 5000);
     return () => clearTimeout(timer);
   }, [notice]);
 
@@ -166,20 +168,35 @@ export const SongsTable = () => {
       {pagination && <div className="mt-2 flex justify-center">{pagination}</div>}
       {isRegent && PrintElement}
       {isRegent && selected && <AddToStack song={selected} onClose={() => setSelected(null)} onAdded={setNotice} />}
-      {isRegent && notice && !selected && createPortal(
+      {isRegent && typeof document !== "undefined" && createPortal(
         <div className="pointer-events-none fixed inset-x-0 top-[max(5rem,env(safe-area-inset-top))] z-[10000] flex justify-center px-4">
-          <div role="status" aria-live="polite" className="input-header flex w-full max-w-md items-center gap-3 rounded-2xl border border-[#BD9673]/40 bg-white px-4 py-3 shadow-xl">
-            <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white shadow-md">
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="card-header text-[#7D5E42]">{notice.created ? "Стопка создана" : "Песня добавлена"}</p>
-              <p className="break-words text-sm text-default-600">«{notice.name}» в стопке «{notice.stack}»</p>
-            </div>
-            <button type="button" className="pointer-events-auto size-9 rounded-full text-xl text-default-500 hover:bg-default-100"
-              aria-label="Закрыть уведомление" onClick={() => setNotice(null)}>×</button>
-          </div>
+          <AnimatePresence mode="wait">
+            {notice && !selected && (
+              <motion.div key={notice.id} role="status" aria-live="polite"
+                initial={{ opacity: 0, y: reduceMotion ? 0 : -14 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: reduceMotion ? 0 : -10 }}
+                transition={{ duration: reduceMotion ? 0 : 0.26, ease: "easeOut" }}
+                className="input-header pointer-events-auto flex w-full max-w-md items-center overflow-hidden rounded-2xl border border-[#BD9673]/40 bg-white shadow-xl">
+                <Link prefetch={false} href={(notice.published ? "/stackView/" : "/stack/") + encodeURIComponent(notice.id)}
+                  className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 transition-colors hover:bg-[#FFFAF5]">
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white shadow-md">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="card-header block text-[#7D5E42]">{notice.created ? "Стопка создана" : "Песня добавлена"}</span>
+                    <span className="block break-words text-sm text-default-600">
+                      «{notice.name}» · {notice.isReserve ? "Резерв" : "Основной список"}
+                    </span>
+                    <span className="block break-words text-sm font-medium text-[#7D5E42]">Открыть «{notice.stack}» →</span>
+                  </span>
+                </Link>
+                <button type="button" className="mr-1 size-11 shrink-0 rounded-full text-xl text-default-500 hover:bg-default-100"
+                  aria-label="Закрыть уведомление" onClick={() => setNotice(null)}>×</button>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>, document.body
       )}
     </div>

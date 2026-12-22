@@ -77,7 +77,7 @@ import { Select, SelectItem } from "@heroui/react";
 import { Input } from "@heroui/input";
 import { SearchIcon } from "@/components/icons";
 import { ACTIVE_ROW_CARD, ACTIVE_ROW_TEXT } from "@/app/stack/[id]/components/SortableSong";
-import { StackSongList } from "@/app/stack/[id]/components/StackSongList";
+import { StackSongList, useReservePanel } from "@/app/stack/[id]/components/StackSongList";
 import { StackIcon } from "@/components/icons/StackIcon";
 import { ListIcon } from "@/app/stack/[id]/components/icons/ListIcon";
 // import { EmptyIcon } from "../../../components/icons/EmptyIcon";
@@ -310,37 +310,16 @@ export const SideBarStack = ({
     setStackSongs((prev) => [...prev, newSongEntry]);
 
     // Только для песен в резерве
-    if (isReserve && !programSelected.includes("reserved")) {
+    if (isReserve && !programSelected.includes("reserved") && !programSelected.includes("Резерв")) {
       setProgramSelected((prev) => [...prev, "reserved"]);
     }
   };
 
   const [activeTab, setActiveTab] = useState("stack"); // "stack" or "program"
 
-  // --- Авто-флаг для резервного чипа: чип снимается один раз, когда резерв пуст, но доступен для повторного включения ---
-  const [reserveAutoDisabled, setReserveAutoDisabled] = useState(false);
-  useEffect(() => {
-    const reserveSongsExist = stackSongs.some((s) => s.isReserve);
-
-    // Если резерв пуст и чип включен и авто-снятие ещё не выполнено
-    const isReserveOnly =
-      (programSelected.includes("Резерв") && programSelected.length === 1) ||
-      (programSelected.includes("reserved") && programSelected.length === 1);
-
-    if (programSelected.includes("reserved") && !reserveSongsExist) {
-      setProgramSelected((prev) => {
-        return prev.filter((v) => v !== "reserved");
-      });
-    }
-    if (stackSongs.length === 0 && programSelected.length > 0) {
-      setProgramSelected([]);
-    }
-
-    // Если появились песни в резерве — сбрасываем флаг
-    if (reserveSongsExist) {
-      setReserveAutoDisabled(false);
-    }
-  }, [stackSongs, programSelected, reserveAutoDisabled]);
+  const { reserveOpen, toggleReserve } = useReservePanel(
+    stackSongs, programSelected, setProgramSelected, stackId,
+  );
 
   const filteredSongs = songslist?.filter((song) => {
     const search = searchValue.toLowerCase();
@@ -786,32 +765,21 @@ export const SideBarStack = ({
                                       {song.author}
                                     </p>
                                   </div>
-                                  <div className="flex gap-3">
-                                    {/* Добавление в обычную стопку */}
-                                    <Button
-                                      radius="full"
-                                      isIconOnly
-                                      variant="shadow"
-                                      size="md"
+                                  <div className="flex shrink-0 items-center gap-2">
+                                    <Button radius="lg" size="sm"
+                                      aria-label={`Добавить в основной список — ${song.name}`}
+                                      title="Добавить в основной список"
                                       onPress={() => handleAddSong(song, false)}
-                                      className="bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white hover:opacity-90"
-                                    >
-                                      <AddSongStackIcon />
+                                      className="min-w-0 px-3 border transition-all shadow-none bg-blue-50 text-blue-400 border-blue-200 hover:bg-blue-100 hover:border-blue-300">
+                                      <AddSongStackIcon className="size-5" />
                                     </Button>
-                                    {/* Добавление в резерв — только если выбран чип "Резерв" */}
-                                    {(programSelected.includes("Резерв") ||
-                                      programSelected.includes("reserved")) && (
-                                      <Button
-                                        radius="full"
-                                        isIconOnly
-                                        variant="shadow"
-                                        size="md"
-                                        className="bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white hover:opacity-90"
-                                        onPress={() =>
-                                          handleAddSong(song, true)
-                                        }
-                                      >
-                                        <ReserveIcon />
+                                    {reserveOpen && (
+                                      <Button radius="lg" size="sm"
+                                        aria-label={`Добавить в резерв — ${song.name}`}
+                                        title="Добавить в резерв"
+                                        onPress={() => handleAddSong(song, true)}
+                                        className="min-w-0 px-3 border transition-all shadow-none bg-blue-50 text-blue-400 border-blue-200 hover:bg-blue-100 hover:border-blue-300">
+                                        <ReserveIcon className="size-5" />
                                       </Button>
                                     )}
                                   </div>
@@ -899,26 +867,10 @@ export const SideBarStack = ({
                                   className={`cursor-pointer input-header border 
                                     px-2 py-1 text-[11px] sm:px-3 sm:py-1.5 sm:text-sm lg:text-base
                                     rounded-full
-                                    ${programSelected.includes("Резерв") || programSelected.includes("reserved") ? "bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white" : "bg-transparent text-default-500 border-default-300"}
+                                    ${reserveOpen ? "bg-gradient-to-r from-[#BD9673] to-[#7D5E42] text-white" : "bg-transparent text-default-500 border-default-300"}
                                   `}
-                                  onClick={() => {
-                                    if (
-                                      programSelected.includes("Резерв") ||
-                                      programSelected.includes("reserved")
-                                    ) {
-                                      setStackSongs((prev) =>
-                                        prev.filter((s) => !s.isReserve),
-                                      );
-                                      setProgramSelected((prev) =>
-                                        prev.filter((v) => v !== "Резерв"),
-                                      );
-                                    } else {
-                                      setProgramSelected((prev) => [
-                                        ...prev,
-                                        "Резерв",
-                                      ]);
-                                    }
-                                  }}
+                                  aria-pressed={reserveOpen}
+                                  onClick={toggleReserve}
                                 >
                                   Резерв
                                 </Chip>
@@ -932,6 +884,7 @@ export const SideBarStack = ({
                         />
                         <StackSongList
                           songs={stackSongs}
+                          reserveOpen={reserveOpen}
                           setSongs={setStackSongs}
                           setProgramSelected={setProgramSelected}
                           onPreview={onPreview}

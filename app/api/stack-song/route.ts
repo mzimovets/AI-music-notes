@@ -66,10 +66,10 @@ export async function POST(req: NextRequest) {
   if (req.headers.get("content-type")?.split(";")[0] !== "application/json" ||
       req.headers.get("sec-fetch-site") === "cross-site") return reply({ error: "Недопустимый запрос." }, 403);
   const input = await req.json().catch(() => null);
-  const { songId, instanceId, stackId, newName, allowRepeat } = input ?? {};
+  const { songId, instanceId, stackId, newName, allowRepeat, isReserve = false } = input ?? {};
   const create = newName !== undefined;
   const name = typeof newName === "string" ? newName.trim() : "";
-  if (!validId(songId) || typeof instanceId !== "string" ||
+  if (typeof isReserve !== "boolean" || !validId(songId) || typeof instanceId !== "string" ||
       !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(instanceId) ||
       (create ? !name || name.length > 120 || stackId !== undefined : !validId(stackId))) {
     return reply({ error: "Проверьте название и выбранную песню." }, 400);
@@ -89,8 +89,13 @@ export async function POST(req: NextRequest) {
     if (!create && (!stack || stack._id !== id || stack.docType !== "stack"))
       return reply({ error: "Стопка больше не доступна. Обновите список." }, 404);
     const entries = stack?.songs ?? [];
-    const result = { id, name: stack?.name || name || "Без названия" };
-    if (entries.some(e => e.instanceId === instanceId && e._id === songId)) return reply(result);
+    const result = { id, published: !!stack?.isPublished, name: stack?.name || name || "Без названия" };
+    const saved = entries.find(e => e.instanceId === instanceId);
+    if (saved) {
+      if (saved._id !== songId || !!saved.isReserve !== isReserve || (create && stack?.name !== name))
+        return reply({ error: "Предыдущая операция уже сохранена. Проверьте состав стопки." }, 409);
+      return reply({ ...result, isReserve });
+    }
     if (create && stack) return reply({ error: "Стопка уже создана. Обновите список." }, 409);
     if (entries.some(e => e._id === songId) && allowRepeat !== true)
       return reply({ duplicate: true, name: result.name }, 409);
@@ -98,9 +103,12 @@ export async function POST(req: NextRequest) {
     // Карточку берём из текущей библиотеки, а не из кэша планшета.
     // Записываем только состав. Обложка, публикация и настройки остаются прежними.
     const songs = entries.slice();
-    const reserve = songs.findIndex(entry => entry.isReserve);
-    songs.splice(reserve < 0 ? songs.length : reserve, 0, { ...song, instanceId, isReserve: false });
-    const body = create ? { docType: "stack", name, songs, isPublished: false } : { songs };
+    const boundary = songs.findIndex(entry => entry.isReserve);
+    const at = isReserve || boundary < 0 ? songs.length : boundary;
+    songs.splice(at, 0, { ...song, instanceId, isReserve });
+    const body = create
+      ? { docType: "stack", name, songs, isPublished: false, programSelected: isReserve ? ["reserved"] : [] }
+      : { songs };
     const response = await backend(create ? path : path + "/update", {
       method: "POST",
       headers: {
@@ -113,6 +121,6 @@ export async function POST(req: NextRequest) {
       return reply({ error: "Стопка изменилась. Обновите список и выберите её ещё раз." }, 409);
     if (!response.ok || (await response.json()).status !== "ok")
       return reply({ error: "Не удалось сохранить песню. Повторите попытку." }, 502);
-    return reply(result);
+    return reply({ ...result, isReserve });
   } catch { return unavailable(); }
 }

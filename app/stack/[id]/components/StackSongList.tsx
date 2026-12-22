@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useEffect, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { useSession } from "next-auth/react";
 import { ScrollShadow } from "@heroui/react";
 import {
@@ -15,6 +15,7 @@ import { SortableSong } from "./SortableSong";
 type Entry = { _id: string; instanceId: string; isReserve?: boolean };
 type Props = {
   songs: Entry[];
+  reserveOpen: boolean;
   setSongs: Dispatch<SetStateAction<Entry[]>>;
   setProgramSelected: Dispatch<SetStateAction<string[]>>;
   onPreview: (song: any) => void;
@@ -25,6 +26,32 @@ type Props = {
   reservePages?: number[];
   isActiveRow?: (kind: string, index: number) => boolean;
 };
+
+// «Резерв» включается вручную, «reserved» встречается в старых стопках
+// и при автоматическом добавлении. Скрытие списка не меняет состав стопки.
+const withoutReserve = (flags: string[]) => flags.filter(f => f !== "reserved" && f !== "Резерв");
+
+export function useReservePanel(
+  songs: Entry[], flags: string[], setFlags: Props["setProgramSelected"], stackId: unknown,
+) {
+  const hasSongs = songs.some(song => song.isReserve);
+  const [collapsed, setCollapsed] = useState(false);
+  const enabled = hasSongs ? !collapsed : flags.includes("Резерв");
+  useEffect(() => { setCollapsed(false); }, [stackId, hasSongs]);
+  useEffect(() => {
+    if (!hasSongs && flags.includes("reserved"))
+      setFlags(prev => prev.filter(flag => flag !== "reserved"));
+  }, [hasSongs, flags, setFlags]);
+
+  function toggle() {
+    if (hasSongs) {
+      setCollapsed(value => !value);
+      return;
+    }
+    setFlags(prev => enabled ? withoutReserve(prev) : [...withoutReserve(prev), "Резерв"]);
+  }
+  return { reserveOpen: enabled, toggleReserve: toggle };
+}
 
 // Единственная граница двух разделов. Это элемент сортировки, но не песня:
 // он сдвигается с соседними строками и никогда не попадает в базу или сокет.
@@ -48,7 +75,7 @@ function ReserveDivider({ children, empty, onNavigate }: {
   empty: boolean;
   onNavigate: Props["onNavigate"];
 }) {
-  const { setNodeRef, transform, transition, isOver, active } = useSortable({
+  const { setNodeRef, transform, transition, isOver } = useSortable({
     id: DIVIDER, disabled: { draggable: true },
   });
   return (
@@ -57,19 +84,13 @@ function ReserveDivider({ children, empty, onNavigate }: {
       <div className={isOver ? "rounded-xl bg-[#BD9673]/15" : ""}
         style={{ scrollSnapAlign: "start", scrollSnapStop: "always" }}>
         <Title onClick={empty ? undefined : () => onNavigate("reserve")}>Резерв</Title>
-        {empty && (
-          <div className={`input-header rounded-xl border border-dashed py-3 text-center text-sm transition-colors
-            ${active ? "border-[#BD9673] bg-[#FFFAF5] text-[#7D5E42]" : "border-default-300 text-default-500"}`}>
-            {isOver ? "Отпустите, чтобы добавить в резерв" : "Перетащите сюда песню"}
-          </div>
-        )}
       </div>
     </div>
   );
 }
 
 export function StackSongList({
-  songs, setSongs, setProgramSelected, onPreview, onNavigate, mealStart, mealEnd,
+  songs, reserveOpen, setSongs, setProgramSelected, onPreview, onNavigate, mealStart, mealEnd,
   mainPages, reservePages, isActiveRow,
 }: Props) {
   const { data: session } = useSession();
@@ -87,6 +108,8 @@ export function StackSongList({
   const ids = useMemo(() => rows.map(row => row === DIVIDER ? row : row.instanceId), [rows]);
   const split = ids.indexOf(DIVIDER);
   const emptyReserve = split === rows.length - 1;
+  const showReserve = canEdit ? reserveOpen : !emptyReserve;
+  const visibleIds = showReserve ? ids : ids.slice(0, split);
 
   function finish({ active, over }: DragEndEvent) {
     setDragging(false);
@@ -109,7 +132,7 @@ export function StackSongList({
     const hasReserve = boundary < next.length;
     setProgramSelected(prev => {
       if (hasReserve && (prev.includes("reserved") || prev.includes("Резерв"))) return prev;
-      const flags = prev.filter(s => s !== "reserved" && s !== "Резерв");
+      const flags = withoutReserve(prev);
       return hasReserve ? [...flags, "reserved"] : flags;
     });
   }
@@ -120,25 +143,21 @@ export function StackSongList({
         style={{ scrollSnapType: dragging ? "none" : "y proximity", scrollPaddingTop: 8 }}>
         <Title onClick={() => onNavigate("program")}>Программа</Title>
         {mealStart}
-        {canEdit && split === 0 && (
-          <div className="input-header rounded-xl border border-dashed border-default-300 py-3 text-center text-sm text-default-500">
-            Перетащите песню из резерва
-          </div>
-        )}
         <DndContext sensors={sensors} collisionDetection={closestCenter}
           modifiers={[restrictToVerticalAxis, restrictToWindowEdges]}
           onDragStart={() => setDragging(true)} onDragCancel={() => setDragging(false)} onDragEnd={finish}>
-          <SortableContext items={ids} strategy={verticalListSortingStrategy}>
+          <SortableContext items={visibleIds} strategy={verticalListSortingStrategy}>
             <div className="flex flex-col pb-4">
               {rows.map((row, position) => {
                 if (row === DIVIDER) {
-                  return canEdit || !emptyReserve ? (
+                  return showReserve ? (
                     <ReserveDivider key={DIVIDER} empty={emptyReserve} onNavigate={onNavigate}>
                       {mealEnd}
                     </ReserveDivider>
                   ) : <div key={DIVIDER}>{mealEnd}</div>;
                 }
                 const reserve = position > split;
+                if (reserve && !showReserve) return null;
                 const index = reserve ? position - split - 1 : position;
                 return (
                   <SortableSong key={row.instanceId} song={row} index={index} onPreview={onPreview}

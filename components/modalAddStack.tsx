@@ -23,6 +23,7 @@ interface StackAddModalProps {
   onConfirm?: (stackName: string) => void;
   firstSong?: {
     name: string;
+    destination?: React.ReactNode;
     onCreate: (name: string) => Promise<void>;
     busy: boolean;
     error: string;
@@ -145,6 +146,7 @@ const StackAddModal: React.FC<StackAddModalProps> = ({
           {firstSong && <p className="text-center input-header text-sm text-[#7D5E42] break-words">
             Первая песня — «{firstSong.name}»
           </p>}
+          {firstSong?.destination}
           <Input
             type="text"
             value={stackName}
