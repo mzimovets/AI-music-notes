@@ -53,12 +53,20 @@ export function CacheReadiness() {
   const complete = mode === "ready";
   const progress = stageProgress(sync);
   const settling = checkedCycle !== sync.cycle;
-  const live = (sync.phase !== "idle" || settling) && sync.total > 0;
+  const live = (sync.phase !== "idle" || settling) && sync.files > 0;
+  // Подробный перечень — снимок последней проверки. Не смешиваем его
+  // с живыми счётчиками, пока пишутся новые страницы.
+  const showSnapshot = readiness?.known && !error && !progress && !settling &&
+    !(sync.changed && sync.phase === "checking");
+  const updating = sync.phase === "updating";
+  const pageCount = sync.updates - sync.assets;
+  const pagesSaved = sync.updated - sync.savedAssets;
   const total = live ? sync.files : readiness?.pdfTotal ?? 0;
   const saved = live ? sync.present + sync.done : readiness?.pdfReady ?? 0;
   const percent = readinessPercent(readiness, live ? sync : undefined);
   const known = !!readiness?.known || live;
   const color = complete ? "#258157" : mode === "error" || mode === "partial" ? "#B45309" : "#99704B";
+  const filesComplete = total > 0 && saved === total;
   const summary = total ? `PDF на устройстве · ${saved} из ${total}` : known ? "В списке нет PDF" : "Библиотека нот";
   const caption = progress?.title ?? (
     complete ? ""
@@ -136,8 +144,13 @@ export function CacheReadiness() {
               </div>
               {total > 0 && (
                 <div className="mt-3 h-2 overflow-hidden rounded-full bg-black/5">
-                  <div className="h-full rounded-full transition-[width]" style={{ width: percent + "%", background: color }} />
+                  <div className="h-full rounded-full transition-[width]" style={{ width: percent + "%", background: filesComplete ? "#258157" : color }} />
                 </div>
+              )}
+              {sync.files > 0 && (
+                <p className="mt-2 text-xs tabular-nums text-[#60432D]">
+                  До сверки на устройстве — {sync.present}. Скачано при сверке — {sync.done}.
+                </p>
               )}
               {progress ? (
                 <div className="mt-3 border-t border-black/5 pt-3 text-[#745032]">
@@ -145,6 +158,20 @@ export function CacheReadiness() {
                     <span>{progress.title}</span><span>{progress.percent}%</span>
                   </div>
                   <span className="text-xs tabular-nums">{counter}</span>
+                  {updating && (
+                    <div className="mt-2 space-y-1 text-xs tabular-nums">
+                      {pageCount > 0 && sync.assets > 0 && <>
+                        <p>Страницы · {pagesSaved} из {pageCount}</p>
+                        <p>Служебные файлы · {sync.savedAssets} из {sync.assets}</p>
+                      </>}
+                      <p className="pt-1 leading-relaxed">
+                        {pageCount > 0
+                          ? "Для каждой песни сохраняем две страницы — карточку и просмотр нот. В этот счётчик PDF песен не входят."
+                          : "Обновляем файлы для работы приложения без сети. PDF песен в этот счётчик не входят."}
+                      </p>
+                      <p>Перед отключением сети дождитесь зелёной галочки.</p>
+                    </div>
+                  )}
                 </div>
               ) : detail && <p role="status" className="mt-3 text-sm text-[#745032]">{detail}</p>}
             </div>
@@ -152,7 +179,7 @@ export function CacheReadiness() {
               {readiness?.fresh && sync.result !== "unavailable" ? "Каталог недавно сверен с сервером."
                 : known ? "По сохранённому каталогу. На сервере могут быть изменения." : "Каталог ещё не получен."}
             </p>
-            {readiness?.known && (
+            {showSnapshot && readiness && (
               <>
                 <div className="flex flex-wrap gap-2">
                   <Feature ok={readiness.engineOk} label="Просмотр PDF" />
@@ -160,9 +187,9 @@ export function CacheReadiness() {
                   <Feature ok={readiness.categories.every(c => c.state === "ok")} label="Разделы" />
                 </div>
                 <div>
-                  <Section title="Ноты" items={readiness.songs} />
-                  <Section title="Программы" items={readiness.stacks} />
-                  <Section title="Разделы" items={readiness.categories} />
+                  <Section title="Карточка и просмотр нот" items={readiness.songs} />
+                  <Section title="Страницы стопок" items={readiness.stacks} />
+                  <Section title="Страницы разделов" items={readiness.categories} />
                 </div>
               </>
             )}

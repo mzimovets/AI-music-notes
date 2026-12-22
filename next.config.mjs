@@ -1,6 +1,8 @@
 import withSerwist from "@serwist/next";
 import fs from "fs";
 import path from "path";
+import { createHash } from "node:crypto";
+import { POLYFILL } from "./config/pdf-worker-prefix.mjs";
 
 const withSerwistConfig = withSerwist({
   swSrc: "app/sw.ts",
@@ -14,9 +16,30 @@ const withSerwistConfig = withSerwist({
 // обновиться — вместо того чтобы молча ломаться на серверных действиях
 const BUILD_ID = process.env.BUILD_ID || String(Date.now());
 
+// В отличие от страниц Next эти файлы остаются совместимыми между сборками.
+// Версия соответствует именно тем байтам, которые возвращает маршрут.
+function offlineAssets() {
+  const versions = {};
+  const add = (url, filename, prefix = "") => {
+    versions[url] = createHash("sha256").update(prefix).update(fs.readFileSync(filename)).digest("hex");
+  };
+  const pdf = "node_modules/pdfjs-dist";
+  add("/api/pdf-worker", pdf + "/build/pdf.worker.min.mjs", POLYFILL);
+  for (const [url, dir, pattern] of [
+    ["/api/pdf-wasm/", pdf + "/wasm", /\.(wasm|js)$/i],
+    ["/songs/", "public/songs", /\.(png|jpe?g|webp|avif)$/i],
+    ["/meals-pdf/", "public/meals-pdf", /\.pdf$/i],
+  ]) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isFile() && pattern.test(entry.name)) add(url + entry.name, path.join(dir, entry.name));
+    }
+  }
+  return JSON.stringify(versions);
+}
+
 export default withSerwistConfig({
   generateBuildId: () => BUILD_ID,
-  env: { NEXT_PUBLIC_BUILD_ID: BUILD_ID },
+  env: { NEXT_PUBLIC_BUILD_ID: BUILD_ID, NEXT_PUBLIC_OFFLINE_ASSETS: offlineAssets() },
   reactStrictMode: true,
   eslint: { ignoreDuringBuilds: true },
   typescript: { ignoreBuildErrors: true },

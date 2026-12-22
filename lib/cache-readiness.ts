@@ -2,7 +2,7 @@
 
 import { getCategories } from "./categories-store";
 import {
-  assetReady, pageReady, itemReady, engineReady, homeReady, categoryVersion,
+  assetReady, assetVersion, pageReady, itemReady, engineReady, homeReady, categoryVersion,
   snapshot, recentlySynced, mapLimited, fileState, type LibraryStatus,
 } from "./library-cache";
 
@@ -34,7 +34,6 @@ export interface Readiness {
 
 export async function checkReadiness(): Promise<Readiness> {
   const data = snapshot();
-  const build = process.env.NEXT_PUBLIC_BUILD_ID || "dev";
   // Один PDF может входить в несколько записей. Смотрим метку один раз,
   // отдельно от HTML и RSC. Новая сборка меняет страницы, но не метку PDF.
   const files = new Map<string, Promise<ItemState>>();
@@ -54,13 +53,13 @@ export async function checkReadiness(): Promise<Readiness> {
   });
   const stacks = await mapLimited(data.stacks, async (s): Promise<ReadinessItem> => {
     const hasFiles = (s.files || []).every(filename => readyFiles.has(filename));
-    const meals = await Promise.all((s.meals || []).map(url => assetReady(url, build)));
+    const meals = await Promise.all((s.meals || []).map(url => assetReady(url, assetVersion(url))));
     const complete = hasFiles && meals.every(Boolean);
     return { id: s.id, title: s.title, kind: "stack",
       state: !complete ? "missing" : await itemReady(s, "stack") ? "ok" : "stale" };
   });
   const categories = await mapLimited(getCategories(), async (c): Promise<ReadinessItem> => {
-    const missing = !!c.image && !await assetReady(c.image, c.image.startsWith("/uploads/") ? "image" : build);
+    const missing = !!c.image && !await assetReady(c.image, assetVersion(c.image));
     const ok = !!globalThis.crypto?.subtle && !missing && await pageReady("/playlist/" + c.key, await categoryVersion(c, data.songs));
     return { id: c.key, title: c.name, kind: "category", state: ok ? "ok" : missing ? "missing" : "stale", fileMissing: missing };
   });
@@ -77,7 +76,7 @@ export async function checkReadiness(): Promise<Readiness> {
 // В подробностях сохраняем долю всех PDF, доступных на устройстве.
 // Готовность всего приложения обозначаем только галочкой.
 export function readinessPercent(r: Readiness | null, sync?: LibraryStatus): number {
-  const live = sync && sync.total > 0;
+  const live = sync && sync.files > 0;
   const total = live ? sync.files : r?.pdfTotal ?? 0;
   const done = live ? sync.present + sync.done : r?.pdfReady ?? 0;
   if (!total) return 0;
@@ -111,7 +110,8 @@ export function stageProgress(sync: LibraryStatus) {
   const done = pdf ? sync.done : sync.updated;
   if (!total) return null;
   return {
-    title: pdf ? "Сохраняем ноты" : "Обновляем приложение",
+    title: pdf ? "Сохраняем ноты" : !sync.assets ? "Обновляем страницы"
+      : sync.assets === total ? "Служебные файлы" : "Страницы и файлы",
     done, total, remaining: total - done,
     percent: Math.floor(100 * done / total),
   };

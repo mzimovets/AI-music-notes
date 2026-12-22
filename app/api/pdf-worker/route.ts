@@ -1,13 +1,6 @@
 import { readFile } from "fs/promises";
 import path from "path";
-
-const POLYFILL = `if (!Map.prototype.getOrInsertComputed) {
-  Map.prototype.getOrInsertComputed = function(key, fn) {
-    if (!this.has(key)) this.set(key, fn(key));
-    return this.get(key);
-  };
-}
-`;
+import { POLYFILL } from "@/config/pdf-worker-prefix.mjs";
 
 let workerCache: string | null = null;
 

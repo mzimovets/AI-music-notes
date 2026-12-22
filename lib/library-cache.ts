@@ -8,6 +8,9 @@ import { MEAL_FILES_MAP } from "./stack-page-plan";
 const SNAPSHOT = "cache-readiness-snapshot-v1";
 const INDEX = "offline-library-index-v1";
 const BUILD = process.env.NEXT_PUBLIC_BUILD_ID || "dev";
+const assetHashes: Record<string, string> = JSON.parse(process.env.NEXT_PUBLIC_OFFLINE_ASSETS || "{}");
+export const assetVersion = (url: string) =>
+  assetHashes[url] || (url.startsWith("/uploads/") ? "image" : BUILD);
 const STAMP = "x-notes-revision";
 const options = { ignoreSearch: true, ignoreVary: true };
 const engine = [
@@ -55,11 +58,13 @@ export type LibraryStatus = {
   // Обновление страниц и ресурсов — отдельный этап после PDF.
   updated: number;
   updates: number;
+  assets: number;
+  savedAssets: number;
   cycle: number;
   changed?: boolean;
   result?: "ok" | "unavailable" | "incomplete" | "storage";
 };
-const initialStatus: LibraryStatus = { phase: "idle", done: 0, total: 0, present: 0, files: 0, updated: 0, updates: 0, cycle: 0 };
+const initialStatus: LibraryStatus = { phase: "idle", done: 0, total: 0, present: 0, files: 0, updated: 0, updates: 0, assets: 0, savedAssets: 0, cycle: 0 };
 let status = initialStatus;
 const listeners = new Set<() => void>();
 export const libraryStatus = () => status;
@@ -214,7 +219,7 @@ export async function itemReady(item: Item, kind: "song" | "stack") {
   return true;
 }
 export async function engineReady() {
-  return (await Promise.all(engine.map(url => assetReady(url, BUILD)))).every(Boolean);
+  return (await Promise.all(engine.map(url => assetReady(url, assetVersion(url))))).every(Boolean);
 }
 export const homeReady = () => pageReady("/", BUILD);
 export const categoryVersion = (c: SongCategory, songs: Item[]) =>
@@ -247,7 +252,9 @@ async function alreadyStored(url: string, version: string, hash?: string) {
   if (hit && hit.headers.get(STAMP) === version) return true;
   // Первая установка обновления поверх старого кэша: проверяем байты
   // на устройстве, не скачивая библиотеку второй раз.
-  if (hit && hash && !hit.headers.has(STAMP)) {
+  // У старых обложек, файлов просмотрщика и трапезы меткой был номер сборки.
+  // Совпавшие байты просто перемечаем на устройстве, без обращения к сети.
+  if (hit && hash && (!hit.headers.has(STAMP) || assetHashes[url])) {
     const bytes = await hit.arrayBuffer();
     if (await sha256(bytes) === hash) {
       await cache.put(url, stamped(bytes, hit, version));
@@ -375,12 +382,12 @@ async function sync() {
     }
     pdfs.set(filename, fileHash);
   }
-  for (const url of engine) files.set(url, BUILD);
+  for (const url of engine) files.set(url, assetVersion(url));
   for (const item of stacks.items) for (const url of item.meals || [])
-    files.set(url, BUILD);
+    files.set(url, assetVersion(url));
   const pdfPaths = new Set(Array.from(pdfs.keys(), getUploadPath));
   for (const {image} of categories) if (image && /^\/(uploads|songs)\//.test(image) && !files.has(image) && !pdfPaths.has(image))
-    files.set(image, image.startsWith("/uploads/") ? "image" : BUILD);
+    files.set(image, assetVersion(image));
 
   // Удаление выполняем только по серверной отметке, в том числе после
   // переподключения или долгого отсутствия. Изменения из очереди ждут сервера.
@@ -475,28 +482,32 @@ async function sync() {
       });
     });
   });
-  if (downloads.length) {
+  if (retained.size) {
     // Плата может знать лишь часть каталога. Пока загружаем новые ноты,
     // учитываем и файлы, сохранённые при подключении к основному серверу.
     await batched(Array.from(retained), async ([filename, hash]) => {
       if (!pdfs.has(filename) && await fileState(filename, hash) === "ok") present++;
     });
-    const filesCount = new Set(songs.items.map(s => s.filename).filter(Boolean)).size;
+  }
+  const filesCount = new Set(songs.items.map(s => s.filename).filter(Boolean)).size;
+  if (downloads.length) {
     publish({ phase: "downloading", done: 0, total: downloads.length, present, files: filesCount });
     await batched(downloads, execute);
     publish({ phase: "checking", changed: true });
   }
   await batched(Array.from(files), ([url, version]) => execute(async () => {
-    if (await alreadyStored(url, version)) return;
+    const hash = assetHashes[url];
+    if (await alreadyStored(url, version, hash)) return;
     assets.push(async () => {
-      await downloadAsset(url, version);
-      savedUpdate();
+      await downloadAsset(url, version, hash);
+      publish({ updated: status.updated + 1, savedAssets: status.savedAssets + 1 });
     });
   }));
   await batched(jobs, execute);
   updates += assets.length;
   if (updates) {
-    publish({ phase: "updating", updated: 0, updates, changed: true });
+    publish({ phase: "updating", updated: 0, updates, changed: true,
+      assets: assets.length, savedAssets: 0, present, files: filesCount });
     await batched(assets, execute);
     await batched(pages, execute);
     publish({ phase: "checking" });

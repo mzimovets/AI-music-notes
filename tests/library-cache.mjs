@@ -565,3 +565,74 @@ test("В прогрессе не смешиваются скачанные PDF �
   assert.equal(stageProgress({phase:"checking"}), null);
   assert.equal(stageProgress({phase:"idle"}), null);
 });
+
+test("Обновление на 166 песнях сохраняет PDF, обложки, трапезу и движок, меняет только страницы", async t => {
+  const keys = ["NEXT_PUBLIC_BUILD_ID","NEXT_PUBLIC_OFFLINE_ASSETS"];
+  const values = keys.map(k => process.env[k]);
+  const ids = ["../lib/library-cache.ts","../lib/cache-readiness.ts"].map(k => require.resolve(k));
+  const originals = ids.map(k => require.cache[k]);
+  t.after(() => {
+    keys.forEach((k,i) => { if (values[i] === undefined) delete process.env[k]; else process.env[k] = values[i]; });
+    ids.forEach((k,i) => { require.cache[k] = originals[i]; });
+  });
+  const e = fixture();
+  const baseFetch = globalThis.fetch;
+  const items = Array.from({length:10}, (_,i) => ({
+    key:i === 0 ? "other" : "c" + i, name:"Раздел " + i, image:"/songs/" + i + ".jpg",
+  }));
+  const files = new Map(items.map(item => [item.image,"img " + item.key]));
+  files.set("/meals-pdf/daily-per.pdf",pdf);
+  files.set("/meals-pdf/daily-pos.pdf",pdf);
+  globalThis.fetch = async (url, opts) => {
+    const path = requestPath(url);
+    if (path === "/categories") return Response.json({status:"ok",items});
+    if (files.has(path)) { e.requests.push(path); return new Response(files.get(path)); }
+    return baseFetch(url,opts);
+  };
+  e.songs = Array.from({length:166},(_,i) => song("score" + i));
+  Object.assign(e.stacks[0],{songs:e.songs.slice(0,8),mealType:"daily",programSelected:["Трапеза"]});
+  assert.equal(await syncLibrary(),true);
+  const versions = Object.fromEntries(e.requests.filter(url => files.has(url) || url.startsWith("/api/pdf"))
+    .map(url => [url,digest(files.get(url) || "test " + url)]));
+  assert.equal(Object.keys(versions).length,17);
+  function rebuild(build) {
+    process.env.NEXT_PUBLIC_BUILD_ID = build;
+    process.env.NEXT_PUBLIC_OFFLINE_ASSETS = JSON.stringify(versions);
+    ids.forEach(k => { delete require.cache[k]; });
+    e.requests.length = 0;
+    return [require(ids[0]),require(ids[1])];
+  }
+  const [lib,ready] = rebuild("new-build");
+  const before = await ready.checkReadiness();
+  assert.equal(before.pdfReady,166);
+  assert.equal(before.songs.filter(item=>item.state==="ok").length,0);
+  assert.equal(ready.offlineReady(before),false);
+  let sample;
+  const stop = lib.subscribeLibrary(() => {
+    const s = lib.libraryStatus();
+    if (s.phase === "updating" && s.updated === 76) sample = s;
+  });
+  assert.equal(await lib.syncLibrary(),true);
+  stop();
+  assert.equal(sample.updates,345);
+  assert.equal(sample.assets,0);
+  assert.equal(sample.present,166);
+  assert.equal(sample.done,0);
+  assert.equal(ready.readinessPercent(null,sample),100);
+  assert.equal(ready.stageProgress(sample).remaining,269);
+  assert.equal(ready.offlineReady(await ready.checkReadiness()),true);
+  assert.deepEqual(downloads(e),[]);
+  assert.deepEqual(e.requests.filter(p=>versions[p]),[]);
+  assert.equal(e.requests.filter(p=>/^\/(songRead|song|stack|stackView|playlist)\//.test(p) || p==="/").length,690);
+  e.requests.length = 0;
+  assert.equal(await lib.syncLibrary(),true);
+  assert.deepEqual(e.requests.sort(),["/api/auth/session","/songs","/stacks"]);
+  const changed = items[0].image;
+  files.set(changed,"replacement");
+  versions[changed] = digest("replacement");
+  const [next] = rebuild("next-version");
+  assert.equal(await next.syncLibrary(),true);
+  assert.equal(next.libraryStatus().savedAssets,1);
+  assert.deepEqual(e.requests.filter(p=>versions[p]),[changed]);
+  assert.deepEqual(downloads(e),[]);
+});
