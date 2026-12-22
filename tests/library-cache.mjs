@@ -428,3 +428,55 @@ test("Повторы замедляются, возврат ускоряет п�
   scheduler.stop();
   assert.equal(clock.count(), 0);
 });
+
+test("Облако появляется при обновлении материалов, но не при сверке и не после восстановления одного PDF", async t => {
+  const { libraryStatus, subscribeLibrary } = require("../lib/library-cache.ts");
+  const { readinessMode } = require("../lib/cache-readiness.ts");
+  const e = fixture();
+  assert.equal(await syncLibrary(), true);
+  const local = await checkReadiness();
+  const cycle = libraryStatus().cycle;
+  const states = [];
+  t.after(subscribeLibrary(() => {
+    const s = libraryStatus();
+    states.push(readinessMode(local, s, cycle, false));
+  }));
+  assert.equal(await syncLibrary(), true);
+  assert.deepEqual([...new Set(states)], ["ready"]);
+  states.length = 0;
+  await buckets.get("uploads-cache").delete("/uploads/a.pdf");
+  e.requests.length = 0;
+  assert.equal(await syncLibrary(), true);
+  assert.deepEqual(downloads(e), ["/uploads/a.pdf"]);
+  assert.ok(states.includes("download"));
+  assert.equal(states.includes("update"), false);
+  assert.equal(states.at(-1), "check");
+  assert.equal(readinessMode(await checkReadiness(), libraryStatus(), libraryStatus().cycle, false), "ready");
+  states.length = 0;
+  e.stacks[0].updatedAt++;
+  e.requests.length = 0;
+  assert.equal(await syncLibrary(), true);
+  assert.ok(states.includes("update"));
+  assert.equal(states.includes("download"), false);
+  assert.deepEqual(downloads(e), []);
+});
+
+test("Проверка, ожидание, ошибка и работа без сети не изображают загрузку", async () => {
+  const { readinessMode } = require("../lib/cache-readiness.ts");
+  const empty = {known:false, filesOk:false, ready:0, total:2};
+  const full = {known:true, filesOk:true, ready:2, total:2};
+  const idle = {phase:"idle", cycle:1};
+  const mode = (r, s = {}, checked = 1, error = false) => readinessMode(r, {...idle, ...s}, checked, error);
+  assert.equal(mode(null, {}, -1), "check");
+  assert.equal(mode(empty), "wait");
+  assert.equal(mode(empty, {result:"unavailable"}), "wait");
+  assert.equal(mode(full, {result:"unavailable"}), "ready");
+  assert.equal(mode(full, {phase:"checking"}), "ready");
+  assert.equal(mode(full, {result:"storage"}), "error");
+  assert.equal(mode(full, {result:"incomplete"}), "error");
+  assert.equal(mode(full, {}, 1, true), "error");
+  assert.equal(mode(full, {changed:true}, 0), "check");
+  assert.equal(mode({...full, ready:1}), "partial");
+  assert.equal(mode(full, {phase:"downloading"}), "download");
+  assert.equal(mode(full, {phase:"updating"}), "update");
+});

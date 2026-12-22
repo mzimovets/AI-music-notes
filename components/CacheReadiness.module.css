@@ -1,0 +1,23 @@
+@media (prefers-reduced-motion: no-preference) {
+  .progress {
+    transition: stroke-dashoffset 480ms cubic-bezier(.22, .7, .25, 1), stroke 240ms ease;
+  }
+
+  .spinner {
+    animation: spin 1.8s linear infinite;
+  }
+
+  .check {
+    stroke-dasharray: 23;
+    animation: draw 360ms cubic-bezier(.22, .65, .25, 1);
+  }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes draw {
+  from { stroke-dashoffset: 23; }
+  to { stroke-dashoffset: 0; }
+}

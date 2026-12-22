@@ -87,3 +87,17 @@ export function readinessPercent(r: Readiness | null, sync?: LibraryStatus): num
 export function offlineReady(r: Readiness | null) {
   return !!r?.known && r.filesOk && r.ready === r.total;
 }
+
+// Режим кольца зависит от работы очереди. Наличие 100% PDF само по себе
+// не подтверждает, что доступны страницы и просмотрщик текущей сборки.
+export function readinessMode(r: Readiness | null, sync: LibraryStatus, checkedCycle: number, readError: boolean) {
+  if (sync.phase === "downloading") return "download";
+  if (sync.phase === "updating") return "update";
+  if (readError || sync.result === "storage" || sync.result === "incomplete") return "error";
+
+  const verifying = sync.phase === "checking" || checkedCycle !== sync.cycle;
+  if (verifying && (sync.changed || !r)) return "check";
+  if (offlineReady(r)) return "ready";
+  if (!r?.known || sync.result === "unavailable") return "wait";
+  return "partial";
+}

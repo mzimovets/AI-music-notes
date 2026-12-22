@@ -471,10 +471,13 @@ async function sync() {
     const filesCount = new Set(songs.items.map(s => s.filename).filter(Boolean)).size;
     publish({ phase: "downloading", done: 0, total: downloads.length, present, files: filesCount });
     await batched(downloads, execute);
-    updatingPages();
+    // Даже после восстановления PDF все страницы могут уже быть на месте.
+    // Только ensurePage/ensureAsset открывают фазу реального обновления.
+    publish({ phase: "checking", changed: true });
   }
   await batched(Array.from(files.values()), execute);
   await batched(jobs, execute);
+  if (status.phase === "updating") publish({ phase: "checking" });
 
   const keep = new Set(Object.values(index.filenames).map(getUploadPath));
   pdfPaths.forEach(url => keep.add(url));
@@ -506,7 +509,8 @@ export function syncLibrary(report?: Progress) {
     // Отложенный старт даёт всем одновременным вызовам одну очередь.
     current = Promise.resolve().then(async () => {
       quotaFailed = false;
-      publish({ ...initialStatus, phase: "checking", changed: false, cycle: status.cycle });
+      // Во время очередной сверки не забываем об ошибке предыдущего прохода.
+      publish({ ...initialStatus, phase: "checking", changed: false, cycle: status.cycle, result: status.result });
       let result: LibraryStatus["result"];
       try {
         const ok = await (navigator.locks ? navigator.locks.request("notes-library", sync) : sync());
