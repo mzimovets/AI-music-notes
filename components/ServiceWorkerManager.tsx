@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { deviceStorage } from "@/lib/device-storage";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { addToast } from "@heroui/react";
@@ -141,7 +142,7 @@ export function ServiceWorkerManager() {
 
   useEffect(() => {
     if (status !== "authenticated") return;
-    navigator.storage?.persist?.().catch(() => {});
+    void deviceStorage(navigator.storage, true);
     const scheduler = libraryScheduler(
       async () => {
         if (registrationFailed.current && navigator.serviceWorker) {

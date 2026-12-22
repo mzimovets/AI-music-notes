@@ -5,6 +5,7 @@ import {
   checkReadiness, readinessMode, readinessPercent, stageProgress, type Readiness, type ReadinessItem,
 } from "@/lib/cache-readiness";
 import { libraryStatus, serverStatus, subscribeLibrary } from "@/lib/library-cache";
+import { deviceStorage, type DeviceStorage } from "@/lib/device-storage";
 import { readerStatus } from "@/lib/score-vault";
 import styles from "./CacheReadiness.module.css";
 
@@ -22,6 +23,7 @@ export function CacheReadiness() {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState(false);
   const [checkedCycle, setCheckedCycle] = useState(-1);
+  const [storage, setStorage] = useState<DeviceStorage | null>(null);
   const [book, setBook] = useState<Awaited<ReturnType<typeof readerStatus>> | null>(null);
   const checking = useRef(false);
   const repeat = useRef(false);
@@ -54,6 +56,9 @@ export function CacheReadiness() {
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    void deviceStorage(navigator.storage).then(value => {
+      if (!cancelled) setStorage(value);
+    });
     readerStatus().then(status => {
       if (!cancelled) setBook(status);
     }).catch(() => { if (!cancelled) setBook(null); });
@@ -160,6 +165,13 @@ export function CacheReadiness() {
             ) : (
               <p className="text-[#92520E]">Файлы сохранены. Для доступа к библиотеке подключитесь к сети и проверьте вход.</p>
             ))}
+            {storage && (
+              <p className="text-xs text-[#725339]">
+                {storage === "persistent" ? "Устройство подтвердило постоянное хранение."
+                  : storage === "standard" ? "Обычное хранение. Устройство пока не подтвердило постоянный режим."
+                  : "Устройство не сообщает режим хранения."}
+              </p>
+            )}
             <div className="rounded-2xl bg-[#FAF7F3] p-4">
               <div className="flex items-center justify-between gap-2 card-header text-[#523C2A]">
                 <span>{summary}</span>

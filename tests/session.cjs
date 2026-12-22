@@ -45,19 +45,29 @@ test("NextAuth продлевает полученный при входе се�
   assert.equal((await decode({secret,token:cookie.value})).role,"певчий");
 });
 
-test("Raspberry Pi устанавливает согласованные сроки для JWT и cookie",async t=>{
-  let cookie;
-  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+test("Старая ссылка платы не выдаёт сессию, сайт отклоняет её",async t=>{
+  const prior=process.env.IS_LOCAL_SERVER;
+  t.after(()=>{if(prior===undefined)delete process.env.IS_LOCAL_SERVER;else process.env.IS_LOCAL_SERVER=prior});
+  const route=load("app/api/auth/local-signin/route.ts");
+  const url=new Request("https://choir.test/api/auth/local-signin?username=Test&redirect=https://other.test");
+  process.env.IS_LOCAL_SERVER="false";
+  assert.equal((await route.GET(url)).status,403);
   process.env.IS_LOCAL_SERVER="true";
-  t.mock.method(global,"fetch",async()=>Response.json({doc:{_id:"1",username:"Тест",role:"певчий"}}));
-  const route=load("app/api/auth/local-signin/route.ts",{
-    "@/lib/session-policy":policy, "next/headers":{cookies:async()=>({set:(name,value,options)=>{cookie={name,value,options}}})}
-  });
-  await route.GET(new Request("https://choir.test/api/auth/local-signin?username=Test"));
-  assert.equal(cookie.options.maxAge,policy.sessionMaxAge);
-  t.mock.timers.tick(year);
-  assert.equal((await decode({secret,token:cookie.value})).name,"Тест");
-  delete process.env.IS_LOCAL_SERVER;
+  const result=await route.GET(url);
+  assert.equal(result.status,303);
+  assert.equal(result.headers.get("location"),"https://choir.test/");
+  assert.equal(result.headers.get("set-cookie"),null);
+});
+
+test("Режим хранения подтверждается на устройстве", async()=>{
+  const {deviceStorage}=load("lib/device-storage.ts");
+  let persistent=false;
+  const store={persisted:async()=>persistent,persist:async()=>{persistent=true;return true}};
+  assert.equal(await deviceStorage(store),"standard");
+  assert.equal(await deviceStorage(store,true),"persistent");
+  assert.equal(await deviceStorage({persisted:async()=>false,persist:async()=>false},true),"standard");
+  assert.equal(await deviceStorage(undefined),"unknown");
+  assert.equal(await deviceStorage({persisted:async()=>{throw Error()}}),"unknown");
 });
 
 async function reader() {

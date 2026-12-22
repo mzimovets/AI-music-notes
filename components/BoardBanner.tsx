@@ -7,7 +7,7 @@ import { useLocalServer } from "@/hooks/useLocalServer";
 export function BoardBanner() {
   const { isLocal, loading: localLoading } = useLocalServer();
   const { boardAvailable } = useBoardDetect();
-  const { data: session, status: sessionStatus } = useSession();
+  const { status: sessionStatus } = useSession();
 
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -28,10 +28,7 @@ export function BoardBanner() {
   if (sessionStatus !== "authenticated") return null;
   if (!devMode && !boardAvailable) return null;
 
-  const username = (session?.user as any)?.username ?? (session?.user?.name ?? "");
-  const boardUrl = username
-    ? `https://raspberrypi-songs.local/api/auth/local-signin?username=${encodeURIComponent(username)}&redirect=/`
-    : "https://raspberrypi-songs.local";
+  const boardUrl = "https://raspberrypi-songs.local/";
 
   return (
     <div
