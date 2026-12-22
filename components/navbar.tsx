@@ -19,6 +19,7 @@ import {
   useDisclosure
 } from "@heroui/react";
 
+import { revokeReader } from "@/lib/score-vault";
 import { signOut } from "next-auth/react";
 import { useSession } from "next-auth/react";
 
@@ -111,7 +112,10 @@ export const NavbarNoteLib = () => {
     setIsExitModalOpen(true);
   };
 
-  const confirmExit = () => {
+  const confirmExit = async () => {
+    try { localStorage.setItem("notes-signed-out", "1"); } catch {}
+    await revokeReader().catch(() => {});
+    if (typeof caches !== "undefined") await caches.delete("auth-session").catch(() => {});
     signOut({ callbackUrl: "/authPage" });
   };
 

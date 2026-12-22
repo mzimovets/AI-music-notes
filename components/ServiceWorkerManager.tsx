@@ -141,6 +141,7 @@ export function ServiceWorkerManager() {
 
   useEffect(() => {
     if (status !== "authenticated") return;
+    try { localStorage.removeItem("notes-signed-out"); } catch {}
     navigator.storage?.persist?.().catch(() => {});
     const scheduler = libraryScheduler(
       async () => {

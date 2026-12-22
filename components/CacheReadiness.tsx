@@ -5,6 +5,7 @@ import {
   checkReadiness, readinessMode, readinessPercent, stageProgress, type Readiness, type ReadinessItem,
 } from "@/lib/cache-readiness";
 import { libraryStatus, serverStatus, subscribeLibrary } from "@/lib/library-cache";
+import { readerStatus } from "@/lib/score-vault";
 import styles from "./CacheReadiness.module.css";
 
 const RING_LENGTH = 2 * Math.PI * 20;
@@ -21,6 +22,7 @@ export function CacheReadiness() {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState(false);
   const [checkedCycle, setCheckedCycle] = useState(-1);
+  const [book, setBook] = useState<Awaited<ReturnType<typeof readerStatus>> | null>(null);
   const checking = useRef(false);
   const repeat = useRef(false);
 
@@ -49,6 +51,14 @@ export function CacheReadiness() {
 
   // Сверку при возврате и раз в две минуты запускает ServiceWorkerManager.
   useEffect(() => { void refresh(); }, [sync.cycle, refresh]);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    readerStatus().then(status => {
+      if (!cancelled) setBook(status);
+    }).catch(() => { if (!cancelled) setBook(null); });
+    return () => { cancelled = true; };
+  }, [open, sync.cycle]);
   const mode = readinessMode(readiness, sync, checkedCycle, error);
   const complete = mode === "ready";
   const progress = stageProgress(sync);
@@ -84,6 +94,7 @@ export function CacheReadiness() {
     : sync.result === "incomplete" ? "Часть библиотеки не удалось обновить. Повторим автоматически."
     : !known ? "Ждём подключения к сайту или плате. Каталог загрузится автоматически."
     : complete ? ""
+    : readiness?.readerOk === false ? "Проверьте доступ к автономной библиотеке перед отключением сети."
     : readiness?.filesOk ? "Файлы нот на месте. Страницы обновятся автоматически."
     : "Часть нот ещё не сохранена. Догрузим их автоматически.";
   const showNumber = !!progress || (mode === "partial" && total > 0 && saved < total);
@@ -137,6 +148,19 @@ export function CacheReadiness() {
         <ModalContent>
           <ModalHeader className="font-header pb-1">Ноты на устройстве</ModalHeader>
           <ModalBody className="input-header gap-3 pb-5 text-sm">
+            {book?.installed && book.count > 0 && (book.until > Date.now() ? (
+              <div className="flex flex-col gap-2">
+              <a href="/offline-notes" className="rounded-2xl bg-[#7D5E42] px-4 py-3 text-center font-bold text-white">
+                Открыть автономную библиотеку · {book.count}
+              </a>
+              <p className="text-xs text-[#725339]">
+                Доступ без сети до {new Date(book.until).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}.
+                При подключении сеанс обновится автоматически.
+              </p>
+              </div>
+            ) : (
+              <p className="text-[#92520E]">Файлы сохранены. Для доступа к библиотеке подключитесь к сети и проверьте вход.</p>
+            ))}
             <div className="rounded-2xl bg-[#FAF7F3] p-4">
               <div className="flex items-center justify-between gap-2 card-header text-[#523C2A]">
                 <span>{summary}</span>

@@ -6,9 +6,11 @@
   "type": "module",
   "scripts": {
     "check": "node offline-check.mjs",
-    "check:cache": "node --test library-cache.mjs library-sync.mjs"
+    "check:cache": "node --test library-cache.mjs library-sync.mjs",
+    "check:vault": "node score-vault.cjs"
   },
   "dependencies": {
-    "playwright": "^1.49.0"
+    "playwright": "^1.49.0",
+    "esbuild": "^0.25.0"
   }
 }

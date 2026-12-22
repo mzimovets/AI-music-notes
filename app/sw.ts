@@ -1,3 +1,4 @@
+import { readScore, readerResponse, rememberReaderSession } from "../lib/score-vault";
 import { defaultCache } from "@serwist/next/worker";
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist";
 import {
@@ -23,6 +24,12 @@ const serwist = new Serwist({
   clientsClaim: true,
   navigationPreload: true,
   runtimeCaching: [
+    {
+      matcher: ({url,request}) => url.origin === self.location.origin &&
+        url.pathname === "/offline-notes" && request.mode === "navigate",
+      handler: async () => (await readerResponse().catch(() => null)) ??
+        Response.redirect(new URL("/", self.location.origin).href, 302),
+    },
     // Живое состояние платы кэшировать нельзя по смыслу. Общее правило Serwist
     // для /api/* отдавало вчерашний ответ, когда плата выключена, — приложение
     // показывало её в сети, а индикатор мигал на чередовании удачных и
@@ -55,11 +62,17 @@ const serwist = new Serwist({
     // Кэшируем сессию NextAuth — без этого оффлайн видно "не авторизован"
     // (defaultCache ставит /api/auth/* как NetworkOnly — переопределяем ДО него)
     {
-      matcher: /\/api\/auth\/session/,
+      matcher: ({url}) => url.origin === self.location.origin && url.pathname === "/api/auth/session",
       handler: new NetworkFirst({
         cacheName: "auth-session",
         networkTimeoutSeconds: 3,
         plugins: [
+          {
+            async fetchDidSucceed({response}) {
+              await rememberReaderSession(response.clone()).catch(() => {});
+              return response;
+            },
+          },
           new ExpirationPlugin({ maxEntries: 1, maxAgeSeconds: 24 * 60 * 60 }),
           new CacheableResponsePlugin({ statuses: [200] }),
         ],
@@ -78,6 +91,13 @@ const serwist = new Serwist({
       handler: new CacheFirst({
         cacheName: "uploads-cache",
         plugins: [
+          {
+            async cachedResponseWillBeUsed({ request, cachedResponse }) {
+              if (cachedResponse || request.headers.has("Range")) return cachedResponse ?? null;
+              const bytes = await readScore(request.url).catch(() => null);
+              return bytes ? new Response(bytes, { headers: { "Content-Type": "application/pdf" } }) : null;
+            },
+          },
           new CacheableResponsePlugin({ statuses: [200] }),
         ],
       }),
@@ -136,7 +156,21 @@ const serwist = new Serwist({
         // Единая запись через syncLibrary: фоновый ответ Next, страница
         // входа или заглушка платы не перетрут рабочую офлайн-страницу.
         matchOptions: { ignoreVary: true, ignoreSearch: true },
-        plugins: [{ cacheWillUpdate: async () => null }],
+        plugins: [{
+          cacheWillUpdate: async () => null,
+          async cachedResponseWillBeUsed({request, cachedResponse}) {
+            if (request.mode !== "navigate") return cachedResponse ?? null;
+            const url = new URL(request.url);
+            // Не подменяем HTML пакетами RSC. При пропаже сети можно
+            // открыть книгу, даже если новая сборка загрузилась частично.
+            if (!cachedResponse || (!self.navigator.onLine && url.pathname === "/" &&
+                !url.searchParams.has("full"))) {
+              const reader = await readerResponse().catch(() => null);
+              if (reader) return reader;
+            }
+            return cachedResponse ?? null;
+          },
+        }],
       }),
     },
     // RSC-пейлоады — клиентская навигация Next.js App Router (отдельный кэш)
@@ -186,6 +220,12 @@ serwist.setCatchHandler(async ({ request }) => {
     request.mode === "navigate" || request.destination === "document";
   if (!isPage) return Response.error();
 
+  const url = new URL(request.url);
+  if (url.origin === self.location.origin &&
+      /^\/(?:$|(?:playlist|song|songRead|stack|stackView)\/[^/]+$)/.test(url.pathname)) {
+    const reader = await readerResponse().catch(() => null);
+    if (reader) return reader;
+  }
   const offline = await caches.match("/offline.html", {
     ignoreSearch: true,
     ignoreVary: true,

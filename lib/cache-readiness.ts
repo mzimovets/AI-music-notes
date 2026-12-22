@@ -1,5 +1,6 @@
 "use client";
 
+import { readerStatus } from "./score-vault";
 import { getCategories } from "./categories-store";
 import {
   assetReady, assetVersion, pageReady, itemReady, engineReady, homeReady, categoryVersion,
@@ -20,6 +21,7 @@ export interface ReadinessItem {
 export interface Readiness {
   known: boolean;
   fresh: boolean;
+  readerOk?: boolean;
   stacks: ReadinessItem[];
   songs: ReadinessItem[];
   categories: ReadinessItem[];
@@ -66,7 +68,12 @@ export async function checkReadiness(): Promise<Readiness> {
   const engineOk = await engineReady();
   const homeOk = await homeReady();
   const items = [...songs, ...stacks, ...categories];
-  return { known: data.known, fresh: recentlySynced(), stacks, songs, categories, engineOk, homeOk,
+  let readerOk = true;
+  if (process.env.NEXT_PUBLIC_READER_SHA && data.songs.length && typeof indexedDB !== "undefined") {
+    const saved = await readerStatus().catch(() => null);
+    readerOk = !!saved?.installed && saved.until > Date.now() && saved.count === data.songs.length;
+  }
+  return { known: data.known, readerOk, fresh: recentlySynced(), stacks, songs, categories, engineOk, homeOk,
     filesOk: data.known && songs.every(s => s.file === "ok"),
     pdfReady: readyFiles.size, pdfTotal: files.size,
     ready: items.filter(i => i.state === "ok").length + Number(engineOk) + Number(homeOk),
@@ -84,7 +91,7 @@ export function readinessPercent(r: Readiness | null, sync?: LibraryStatus): num
 }
 
 export function offlineReady(r: Readiness | null) {
-  return !!r?.known && r.filesOk && r.ready === r.total;
+  return !!r?.known && r.readerOk !== false && r.filesOk && r.ready === r.total;
 }
 
 // Режим кольца зависит от работы очереди. Наличие 100% PDF само по себе

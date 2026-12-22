@@ -1,5 +1,7 @@
 "use client";
 
+import { readScore } from "./score-vault";
+
 /**
  * Общий кэш pdf.js-документов.
  *
@@ -80,6 +82,7 @@ export function getPdfDocument(url: string): Promise<PdfDocument> {
     // Сначала своя память, и только потом сеть. Скачанная нота открывается
     // мгновенно при любом состоянии связи — ради этого всё и делалось
     let data = await readFromCache(url);
+    if (!data) data = await readScore(url).catch(() => null);
 
     if (!data) {
       // Ноты нет на устройстве — приходится идти в сеть. Срок короткий:

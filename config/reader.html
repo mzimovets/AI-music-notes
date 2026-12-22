@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ноты на устройстве</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f4ef;color:#423326;font:18px Georgia,serif}
+main{max-width:820px;margin:auto;padding:20px}h1{font-size:clamp(24px,4vw,36px);margin:20px 0}
+h2{font-size:20px;margin:26px 0 10px}p,small{color:#755e49}small{display:block;margin-top:5px}
+button,input,a{font:inherit;border:0;border-radius:14px;padding:14px;color:inherit;background:white;text-decoration:none}
+button,a{cursor:pointer;touch-action:manipulation}button:active,a:active{background:#e8ded3}
+input,.row{width:100%;text-align:left;margin-bottom:5px}.row{display:block;overflow-wrap:anywhere}
+nav{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:16px}
+nav a,.primary{background:#7d5e42;color:white}button:disabled{opacity:.45}
+#sheet{background:#292520;text-align:center;min-height:100dvh}
+#sheet nav{position:sticky;top:0;background:#f7f4ef;padding:8px;z-index:1}
+#title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}canvas{display:block;margin:0 auto 6px;background:white;width:100%;max-width:1200px}
+#message{color:white;padding:10px}#message:empty{display:none}
+</style>
+<main id="library">
+<nav><span>На устройстве</span><a href="/?full=1">В приложение</a></nav>
+<h1>Нотная библиотека</h1>
+<p id="info">Открываем сохранённые ноты…</p>
+<input hidden id="search" type="search" placeholder="Поиск по названию или автору" aria-label="Поиск">
+<section id="lists"></section>
+</main>
+<div hidden id="sheet">
+<nav><button id="back">Назад</button><span id="title"></span><button id="prev" aria-label="Предыдущая песня">←</button><button id="next" aria-label="Следующая песня">→</button></nav>
+<div id="message" role="status"></div><div id="pages"></div>
+</div>
+<script type="module">
+const el = id => document.getElementById(id);
+let db, access, book, pdfjs, task, sequence=0, queue=[], index=0, scroll=0;
+const read = key => new Promise((resolve,reject) => {
+  const request = db.transaction("files").objectStore("files").get(key);
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+async function allowed(){
+  const user=await read("access");
+  return !localStorage.getItem("notes-signed-out") && user?.until>Date.now() &&
+    user.name===access?.name && user.role===access?.role;
+}
+function stop(){
+  sequence++;
+  task?.destroy().catch(()=>{});
+  task=null;
+  el("pages").replaceChildren();
+}
+function lock(){
+  stop();
+  document.body.textContent="Для доступа к нотам войдите в приложение при подключении к сети.";
+  const link=document.createElement("a");
+  link.href="/authPage"; link.textContent="Войти"; document.body.append(link);
+}
+const moduleUrl = base64 => {
+  const raw=atob(base64), data=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++) data[i]=raw.charCodeAt(i);
+  return URL.createObjectURL(new Blob([data],{type:"text/javascript"}));
+};
+async function openScore(list,i){
+  if(!await allowed()) return lock();
+  if(el("sheet").hidden) scroll=window.scrollY;
+  stop();
+  const token=sequence, song=list[i];
+  queue=list; index=i;
+  el("library").hidden=true; el("sheet").hidden=false;
+  el("prev").disabled=i===0; el("next").disabled=i===list.length-1;
+  el("title").textContent=song.name+" · "+(i+1)+" / "+list.length;
+  el("message").textContent="Открываем ноты…"; window.scrollTo(0,0);
+  try{
+    const data=await read(song.path);
+    if(!data) throw Error("Нет файла");
+    if(!pdfjs){
+      pdfjs=await import(moduleUrl("__PDF_MODULE__"));
+      pdfjs.GlobalWorkerOptions.workerSrc=moduleUrl("__PDF_WORKER__");
+    }
+    if(token!==sequence)return;
+    task=pdfjs.getDocument({data,isEvalSupported:false,wasmUrl:location.origin+"/api/pdf-wasm/"});
+    const pdf=await task.promise;
+    for(let n=1;n<=pdf.numPages;n++){
+      if(token!==sequence)return;
+      const page=await pdf.getPage(n);
+      if(token!==sequence)return;
+      const canvas=document.createElement("canvas");
+      const base=page.getViewport({scale:1});
+      const width=Math.min(1800,Math.min(innerWidth,1200)*devicePixelRatio,Math.sqrt(10000000*base.width/base.height/pdf.numPages));
+      const viewport=page.getViewport({scale:width/base.width});
+      canvas.width=viewport.width; canvas.height=viewport.height;
+      await page.render({canvas,canvasContext:canvas.getContext("2d"),viewport}).promise;
+      if(token!==sequence)return;
+      el("message").textContent=""; el("pages").append(canvas); page.cleanup();
+    }
+  }catch(e){
+    if(token===sequence) el("message").textContent="Не удалось открыть эту партитуру. Вернитесь к списку или откройте следующую.";
+    console.warn(e);
+  }
+}
+function show(list,heading){
+  if(!list.length)return;
+  const h=document.createElement("h2"); h.textContent=heading+" · "+list.length; el("lists").append(h);
+  list.forEach((s,i)=>{
+    const b=document.createElement("button"); b.className="row"; b.textContent=s.name;
+    if(s.author){const a=document.createElement("small");a.textContent=s.author;b.append(a)}
+    b.onclick=()=>openScore(list,i); el("lists").append(b);
+  });
+}
+function display(stack){
+  const root=el("lists"); root.replaceChildren();
+  const songs=new Map(book.songs.map(s=>[s.id,s]));
+  el("search").hidden=!!stack;
+  if(stack){
+    const b=document.createElement("button");b.textContent="← Все ноты";b.onclick=()=>display();root.append(b);
+    for(const reserve of [false,true])show(stack.entries.filter(s=>s.reserve===reserve).map(s=>songs.get(s.id)).filter(Boolean),reserve?"Резерв":stack.name);
+  }else{
+    const filter=el("search").value.trim().toLowerCase();
+    for(const item of book.stacks){
+      if(!item.published && access.role!=="регент")continue;
+      if(!item.name.toLowerCase().includes(filter))continue;
+      const b=document.createElement("button");b.className="row primary";b.textContent="Стопка · "+item.name;
+      b.onclick=()=>{display(item);window.scrollTo(0,0)};root.append(b);
+    }
+    const names=new Map(book.categories.map(c=>[c.key,c.name]));
+    const groups=new Map();
+    for(const s of book.songs){
+      if(!(s.name+" "+s.author).toLowerCase().includes(filter))continue;
+      const key=names.get(s.category)||s.category||"Другие ноты";
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(s);
+    }
+    for(const [name,list] of groups)show(list.sort((a,b)=>a.name.localeCompare(b.name,"ru")),name);
+    if(!root.childElementCount)root.textContent="Нет подходящих нот";
+  }
+}
+el("back").onclick=()=>{stop();el("sheet").hidden=true;el("library").hidden=false;window.scrollTo(0,scroll)};
+el("next").onclick=()=>openScore(queue,index+1);
+el("prev").onclick=()=>openScore(queue,index-1);
+el("search").oninput=()=>display();
+try{
+  db=await new Promise((resolve,reject)=>{
+    const r=indexedDB.open("notes-device-pdf");
+    r.onupgradeneeded=()=>r.transaction.abort();
+    r.onsuccess=()=>resolve(r.result); r.onerror=()=>reject(r.error);
+  });
+  db.onversionchange=()=>{db.close();location.reload()};
+  access=await read("access");
+  if(!await allowed())lock();
+  else{
+    book=await read("catalog");
+    el("info").textContent="Сохранено песен: "+book.songs.length+" · Только просмотр";
+    display();
+    const [,kind,id]=location.pathname.split("/");
+    if(kind==="song"||kind==="songRead"){
+      const i=book.songs.findIndex(s=>s.id===id);
+      if(i>=0)await openScore(book.songs,i);
+    }
+    if(kind==="stack"||kind==="stackView")display(book.stacks.find(s=>s.id===id&&(s.published||access.role==="регент")));
+    const verify=()=>allowed().then(ok=>{if(!ok)lock()}).catch(lock);
+    addEventListener("pageshow",verify);addEventListener("storage",verify);
+    document.addEventListener("visibilitychange",verify);
+    setInterval(verify,30000);
+  }
+}catch{el("info").textContent="Откройте приложение с интернетом, чтобы сохранить библиотеку."}
+</script>
+</html>

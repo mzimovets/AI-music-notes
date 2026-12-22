@@ -1,5 +1,7 @@
 "use client";
 
+import { reconcileBook } from "./offline-book";
+import { ensureReader, hasScore, readScore, removeScore, saveScore, digestScore as sha256 } from "./score-vault";
 import { getBackendBaseUrl, getUploadPath } from "./client-url";
 import { fetchCategories, getCategories, type SongCategory } from "./categories-store";
 import { forgetPdf } from "./pdf-doc-cache";
@@ -224,7 +226,7 @@ export async function engineReady() {
 export const homeReady = () => pageReady("/", BUILD);
 export const categoryVersion = (c: SongCategory, songs: Item[]) =>
   sha256(new TextEncoder().encode(JSON.stringify([BUILD, c.name, songs.filter(s => s.category === c.key)
-    .map(s => [s.id, s.revision || s.updatedAt]).sort()])).buffer);
+    .map(s => [s.id, s.revision || s.updatedAt]).sort()])).buffer as ArrayBuffer);
 
 async function network(url: string, rsc = false) {
   const res = await fetch(url, {
@@ -234,10 +236,6 @@ async function network(url: string, rsc = false) {
   if (res.status !== 200 || res.redirected) throw Error("Не удалось обновить " + url);
   return res;
 }
-async function sha256(data: ArrayBuffer) {
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-  return Array.from(hash, b => b.toString(16).padStart(2, "0")).join("");
-}
 function stamped(bytes: ArrayBuffer, res: Response, version: string) {
   const headers = new Headers(res.headers);
   for (const key of ["vary", "content-encoding", "content-length"]) headers.delete(key);
@@ -245,18 +243,49 @@ function stamped(bytes: ArrayBuffer, res: Response, version: string) {
   return new Response(bytes, { headers });
 }
 
+// Ошибка дополнительного хранилища не должна лишать певчих основной копии.
+async function backup(url: string, hash: string, bytes: ArrayBuffer) {
+  try { await saveScore(url, hash, bytes); }
+  catch (error) {
+    if ((error as Error)?.name === "QuotaExceededError") quotaFailed = true;
+    console.warn("[Ноты] Не удалось сохранить вторую копию", error);
+  }
+}
+
 async function alreadyStored(url: string, version: string, hash?: string) {
   const name = bucket(url);
   const cache = await caches.open(name);
   const hit = await cache.match(url, options);
-  if (hit && hit.headers.get(STAMP) === version) return true;
-  // Первая установка обновления поверх старого кэша: проверяем байты
-  // на устройстве, не скачивая библиотеку второй раз.
-  // У старых обложек, файлов просмотрщика и трапезы меткой был номер сборки.
-  // Совпавшие байты просто перемечаем на устройстве, без обращения к сети.
-  if (hit && hash && (!hit.headers.has(STAMP) || assetHashes[url])) {
+  if (!hash || name !== "uploads-cache" || assetHashes[url] || typeof indexedDB === "undefined") {
+    if (hit && hit.headers.get(STAMP) === version) return true;
+    if (hit && hash && (!hit.headers.has(STAMP) || assetHashes[url])) {
+      const bytes = await hit.arrayBuffer();
+      if (await sha256(bytes) === hash) {
+        await cache.put(url, stamped(bytes, hit, version));
+        return true;
+      }
+    }
+    return false;
+  }
+  if (hit?.headers.get(STAMP) === version) {
+    if (await hasScore(url, hash).catch(() => false)) return true;
+    const bytes = await hit.arrayBuffer();
+    if (await sha256(bytes) !== hash) return false;
+    await backup(url, hash, bytes);
+    return true;
+  }
+  // Пустой кэш после обновления восстанавливаем без обращения к серверу.
+  const local = await readScore(url, hash).catch(() => null);
+  if (local) {
+    const pdf = new Response(null, { headers: { "Content-Type": "application/pdf" } });
+    await cache.put(url, stamped(local, pdf, version));
+    forgetPdf(url);
+    return true;
+  }
+  if (hit) {
     const bytes = await hit.arrayBuffer();
     if (await sha256(bytes) === hash) {
+      await backup(url, hash, bytes);
       await cache.put(url, stamped(bytes, hit, version));
       return true;
     }
@@ -275,6 +304,7 @@ async function downloadAsset(url: string, version: string, hash?: string) {
       (hash && await sha256(bytes) !== hash)) throw Error("Файл не прошёл проверку " + url);
   // Cache.put заменяет запись только после чтения всего тела. Никакого
   // delete перед fetch: обрыв сети или нехватка памяти оставит старую копию.
+  if (hash && name === "uploads-cache" && !assetHashes[url] && typeof indexedDB !== "undefined") await backup(url, hash, bytes);
   await cache.put(url, stamped(bytes, res, version));
   if (name === "uploads-cache") forgetPdf(url);
 }
@@ -361,7 +391,7 @@ async function sync() {
     stacks.accepted.length !== stacks.items.length;
   // После первой установки запрос сессии часто проходит до активации SW.
   // Обновление выполняется обычным маршрутом NextAuth с его сроком действия.
-  void fetch("/api/auth/session", { cache: "no-store" }).catch(() => {});
+  const sessionRefresh = fetch("/api/auth/session", { cache: "no-store", signal: AbortSignal.timeout(8000) }).catch(() => null);
   const liveSongs = new Set(songs.accepted.map(r => r._id));
   const liveStacks = new Set(stacks.accepted.map(r => r._id));
   const jobs: (() => Promise<void>)[] = [];
@@ -486,14 +516,27 @@ async function sync() {
     // Плата может знать лишь часть каталога. Пока загружаем новые ноты,
     // учитываем и файлы, сохранённые при подключении к основному серверу.
     await batched(Array.from(retained), async ([filename, hash]) => {
-      if (!pdfs.has(filename) && await fileState(filename, hash) === "ok") present++;
+      if (!pdfs.has(filename) && await alreadyStored(getUploadPath(filename), hash, hash)) present++;
     });
   }
+  const bookPaths = new Set<string>();
+  let protectOldFiles = false;
+  const readerHash = process.env.NEXT_PUBLIC_READER_SHA;
   const filesCount = new Set(songs.items.map(s => s.filename).filter(Boolean)).size;
   if (downloads.length) {
     publish({ phase: "downloading", done: 0, total: downloads.length, present, files: filesCount });
     await batched(downloads, execute);
     publish({ phase: "checking", changed: true });
+  }
+  if (readerHash && typeof indexedDB !== "undefined") {
+    await execute(() => ensureReader(readerHash));
+    protectOldFiles = true;
+    await execute(async () => {
+      const book = await reconcileBook(songs.accepted, stacks.accepted, categories,
+        removed, unavailable, scores.local || !categoriesOk);
+      book.songs.forEach(song => bookPaths.add(song.path));
+      protectOldFiles = false;
+    });
   }
   await batched(Array.from(files), ([url, version]) => execute(async () => {
     const hash = assetHashes[url];
@@ -514,7 +557,9 @@ async function sync() {
   }
 
   const keep = new Set(Object.values(index.filenames).map(getUploadPath));
+  bookPaths.forEach(url => keep.add(url));
   pdfPaths.forEach(url => keep.add(url));
+  retained.forEach((_, filename) => keep.add(getUploadPath(filename)));
   for (const c of categories) { keep.add(c.image); keep.add("/playlist/" + c.key); }
   for (const stack of stacks.items) for (const file of stack.files || []) keep.add(getUploadPath(file));
   for (const list of Object.values(index.stackFiles)) for (const file of list) keep.add(getUploadPath(file));
@@ -522,10 +567,12 @@ async function sync() {
   index.garbage = Array.from(garbage);
   write(INDEX, index);
   for (const url of Array.from(garbage)) {
+    if (protectOldFiles && url.startsWith("/uploads/")) continue;
     if (keep.has(url) || !/^\/(playlist|songs|uploads)\//.test(url)) continue;
     if (url.startsWith("/playlist/")) {
       for (const name of pageBuckets) await (await caches.open(name)).delete(url, options);
     } else {
+      if (url.startsWith("/uploads/") && typeof indexedDB !== "undefined") await removeScore(url);
       await (await caches.open(bucket(url))).delete(url, options);
       forgetPdf(url);
     }
@@ -533,7 +580,8 @@ async function sync() {
   }
   index.garbage = Array.from(garbage);
   write(INDEX, index);
-  return !failed;
+  await sessionRefresh;
+  return !failed && !quotaFailed;
 }
 
 let current: Promise<boolean> | undefined;

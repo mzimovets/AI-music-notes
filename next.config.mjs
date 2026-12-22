@@ -1,3 +1,4 @@
+import { makeReader } from "./config/reader.mjs";
 import withSerwist from "@serwist/next";
 import fs from "fs";
 import path from "path";
@@ -39,7 +40,7 @@ function offlineAssets() {
 
 export default withSerwistConfig({
   generateBuildId: () => BUILD_ID,
-  env: { NEXT_PUBLIC_BUILD_ID: BUILD_ID, NEXT_PUBLIC_OFFLINE_ASSETS: offlineAssets() },
+  env: { NEXT_PUBLIC_READER_SHA: createHash("sha256").update(makeReader()).digest("hex"), NEXT_PUBLIC_BUILD_ID: BUILD_ID, NEXT_PUBLIC_OFFLINE_ASSETS: offlineAssets() },
   reactStrictMode: true,
   eslint: { ignoreDuringBuilds: true },
   typescript: { ignoreBuildErrors: true },
