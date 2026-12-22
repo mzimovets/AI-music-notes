@@ -4,7 +4,6 @@ import type { PrecacheEntry, SerwistGlobalConfig } from "serwist";
 import {
   CacheFirst,
   CacheableResponsePlugin,
-  ExpirationPlugin,
   NetworkFirst,
   NetworkOnly,
   Serwist,
@@ -68,12 +67,17 @@ const serwist = new Serwist({
         networkTimeoutSeconds: 3,
         plugins: [
           {
+            cacheKeyWillBeUsed: async () => new URL("/api/auth/session", self.location.origin).href,
             async fetchDidSucceed({response}) {
+              if (response.status === 401 || response.status === 403) {
+                await caches.delete("auth-session").catch(() => {});
+              }
               await rememberReaderSession(response.clone()).catch(() => {});
               return response;
             },
           },
-          new ExpirationPlugin({ maxEntries: 1, maxAgeSeconds: 24 * 60 * 60 }),
+          // Единственный адрес без таймера. Ошибки доступа снимают
+          // сохранённые права, недоступность сервера их не меняет.
           new CacheableResponsePlugin({ statuses: [200] }),
         ],
       }),

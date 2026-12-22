@@ -148,14 +148,13 @@ export function CacheReadiness() {
         <ModalContent>
           <ModalHeader className="font-header pb-1">Ноты на устройстве</ModalHeader>
           <ModalBody className="input-header gap-3 pb-5 text-sm">
-            {book?.installed && book.count > 0 && (book.until > Date.now() ? (
+            {book?.installed && book.count > 0 && (book.authorized ? (
               <div className="flex flex-col gap-2">
               <a href="/offline-notes" className="rounded-2xl bg-[#7D5E42] px-4 py-3 text-center font-bold text-white">
                 Открыть автономную библиотеку · {book.count}
               </a>
               <p className="text-xs text-[#725339]">
-                Доступ без сети до {new Date(book.until).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}.
-                При подключении сеанс обновится автоматически.
+                Ноты доступны без сети до выхода из аккаунта.
               </p>
               </div>
             ) : (

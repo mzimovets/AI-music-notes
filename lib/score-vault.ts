@@ -158,15 +158,17 @@ export async function ensureReader(expected: string) {
   });
 }
 
-// Те же сроки, что у кэша сессии. В базу не записываем JWT или пароль.
+// Локальное право чтения выдаётся после успешного входа. JWT и пароль
+// не копируются. Утрата cookie ({}) не равна явному выходу или отзыву.
+// Для старых записей игнорируем until, поэтому повторная загрузка не нужна.
 export async function rememberReaderSession(response: Response) {
   if (!response.ok && ![401, 403].includes(response.status)) return;
   const session = response.ok ? await response.json() : null;
-  const until = Math.min(Date.parse(session?.expires), Date.now() + 86400000);
+  if (response.ok && !session?.user?.name) return;
   await transaction("readwrite", tx => {
     const store = tx.objectStore(files);
-    if (session?.user?.name && until > Date.now()) {
-      store.put({ name: session.user.name, role: session.user.role, until }, "access");
+    if (session?.user?.name) {
+      store.put({ name: session.user.name, role: session.user.role }, "access");
     } else store.delete("access");
     return () => undefined;
   });
@@ -181,7 +183,7 @@ export async function readerStatus() {
     return () => ({
       installed: !!viewer.result && !!book.result,
       count: Number(book.result?.songs?.length || 0),
-      until: Number(access.result?.until || 0),
+      authorized: !!access.result?.name,
     });
   });
   return status;

@@ -1,3 +1,4 @@
+import { sessionMaxAge } from "@/lib/session-policy";
 import NextAuth from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
@@ -55,7 +56,8 @@ const authOptions = {
     }),
   ],
 
-  session: { strategy: "jwt" as const },
+  session: { strategy: "jwt" as const, maxAge: sessionMaxAge },
+  jwt: { maxAge: sessionMaxAge },
 
   callbacks: {
     async jwt({ token, user }: any) {

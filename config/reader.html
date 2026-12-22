@@ -38,7 +38,7 @@ const read = key => new Promise((resolve,reject) => {
 });
 async function allowed(){
   const user=await read("access");
-  return !localStorage.getItem("notes-signed-out") && user?.until>Date.now() &&
+  return !localStorage.getItem("notes-signed-out") && !!user?.name &&
     user.name===access?.name && user.role===access?.role;
 }
 function stop(){

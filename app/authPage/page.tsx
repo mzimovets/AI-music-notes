@@ -14,13 +14,24 @@ import { EyeFilledIcon } from "./components/EyeFilledIcon";
 import { EyeSlashFilledIcon } from "./components/EyeSlashFilledIcon";
 import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
+import { readerStatus } from "@/lib/score-vault";
 import { Pattern } from "@/components/pattern";
 
 export default function Page() {
+  const [offline, setOffline] = useState(false);
+  useEffect(() => {
+    readerStatus().then(s => {
+      if (s.installed && s.authorized && s.count && !localStorage.getItem("notes-signed-out")) setOffline(true);
+    }).catch(() => {});
+  }, []);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const router = useRouter();
+  const finishLogin = () => {
+    try { localStorage.removeItem("notes-signed-out"); } catch {}
+    router.push("/");
+  };
   const formRef = useRef<HTMLFormElement>(null);
 
   // QR login state
@@ -57,7 +68,7 @@ export default function Page() {
       setQrLoading(false);
       setQrError("Неверный код или QR-код истёк");
     } else {
-      router.push("/");
+      finishLogin();
     }
   };
 
@@ -190,7 +201,7 @@ export default function Page() {
               setErrorMessage("Неверный логин или пароль");
             } else {
               setErrorMessage("");
-              router.push("/");
+              finishLogin();
             }
           }}
         >
@@ -226,11 +237,10 @@ export default function Page() {
             errorMessage="Пожалуйста, введите пароль"
             className="input-header w-full max-w-sm"
             labelPlacement="outside"
-            classNames={{ endContent: "pointer-events-auto" }}
             endContent={
               <button
-                aria-label="toggle password visibility"
-                className="focus:outline-none"
+                aria-label={showPassword ? "Скрыть пароль" : "Показать пароль"}
+                className="pointer-events-auto focus:outline-none"
                 type="button"
                 onClick={toggleVisibility}
               >
@@ -272,6 +282,11 @@ export default function Page() {
           >
             {isLoading ? "" : "Войти"}
           </Button>
+          {offline && (
+            <a className="input-header mt-3 text-[#7D5E42] underline" href="/offline-notes">
+              Открыть сохранённые ноты без сети
+            </a>
+          )}
         </Form>
         <div className="absolute bottom-3 right-2 z-0 pointer-events-none">
           <Pattern width={124} height={120} className="scale-y-[-1] scale-x-[-1] opacity-80" />

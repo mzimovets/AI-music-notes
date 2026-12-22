@@ -1,4 +1,4 @@
-export const EyeFilledIcon = (props) => {
+export const EyeFilledIcon = (props: React.SVGProps<SVGSVGElement>) => {
   return (
     <svg
       aria-hidden="true"

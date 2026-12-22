@@ -1,3 +1,4 @@
+import { sessionMaxAge } from "@/lib/session-policy";
 // Авто-вход на локальном сервере (плата).
 // Доступен ТОЛЬКО когда IS_LOCAL_SERVER=true.
 // Вызывается с основного сайта при переходе на плату — пользователь
@@ -41,6 +42,7 @@ export async function GET(req: NextRequest) {
         username: user.username,
       },
       secret: process.env.NEXTAUTH_SECRET!,
+      maxAge: sessionMaxAge,
     });
 
     // Устанавливаем cookie сессии
@@ -55,7 +57,7 @@ export async function GET(req: NextRequest) {
       secure: isSecure,
       sameSite: "lax",
       path: "/",
-      maxAge: 30 * 24 * 60 * 60, // 30 дней
+      maxAge: sessionMaxAge,
     });
 
     return NextResponse.redirect(new URL(redirect, req.url));

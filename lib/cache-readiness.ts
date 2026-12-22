@@ -71,7 +71,7 @@ export async function checkReadiness(): Promise<Readiness> {
   let readerOk = true;
   if (process.env.NEXT_PUBLIC_READER_SHA && data.songs.length && typeof indexedDB !== "undefined") {
     const saved = await readerStatus().catch(() => null);
-    readerOk = !!saved?.installed && saved.until > Date.now() && saved.count === data.songs.length;
+    readerOk = !!saved?.installed && saved.authorized && saved.count === data.songs.length;
   }
   return { known: data.known, readerOk, fresh: recentlySynced(), stacks, songs, categories, engineOk, homeOk,
     filesOk: data.known && songs.every(s => s.file === "ok"),
