@@ -1,9 +1,9 @@
 "use client";
 
-import { readerStatus } from "./score-vault";
+import { activeBook, readerStatus } from "./score-vault";
 import { getCategories } from "./categories-store";
 import {
-  assetReady, assetVersion, pageReady, itemReady, engineReady, homeReady, categoryVersion,
+  sharedSongPages, songPagesReady, assetReady, assetVersion, pageReady, itemReady, engineReady, homeReady, categoryVersion,
   snapshot, recentlySynced, mapLimited, fileState, type LibraryStatus,
 } from "./library-cache";
 
@@ -39,6 +39,10 @@ export async function checkReadiness(): Promise<Readiness> {
   // Один PDF может входить в несколько записей. Смотрим метку один раз,
   // отдельно от HTML и RSC. Новая сборка меняет страницы, но не метку PDF.
   const files = new Map<string, Promise<ItemState>>();
+  const shared = sharedSongPages();
+  const templatesReady = shared && await songPagesReady();
+  const docs = shared ? await activeBook().catch(() => undefined) : undefined;
+  const available = new Map(docs?.songs.map(s => [s.id, s.doc?.file?.filename]));
   const songs = await mapLimited(data.songs, async (s): Promise<ReadinessItem> => {
     let file: ItemState = "missing";
     if (s.filename) {
@@ -46,7 +50,8 @@ export async function checkReadiness(): Promise<Readiness> {
       files.set(s.filename, check);
       file = await check;
     }
-    const state = file === "ok" && !await itemReady(s, "song") ? "stale" : file;
+    const pageOk = shared ? templatesReady && available.get(s.id) === s.filename : await itemReady(s, "song");
+    const state = file === "ok" && !pageOk ? "stale" : file;
     return { id: s.id, title: s.title, kind: "song", state, file, fileMissing: file === "missing" };
   });
   const readyFiles = new Set<string>();

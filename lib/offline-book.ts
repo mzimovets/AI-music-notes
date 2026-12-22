@@ -22,7 +22,10 @@ export async function reconcileBook(
     if (!file || !row.fileHash || unavailable.has(file)) continue;
     const path = getUploadPath(file);
     hashes.set(path, row.fileHash);
-    bySong.set(row._id, {id: row._id, name: row.name || row._id,
+    const { _id, name, author, authorLyrics, authorArrange, category, reprises } = row;
+    const doc = { _id, name, author, authorLyrics, authorArrange, category, reprises,
+      docType: "song" as const, file: row.file };
+    bySong.set(row._id, {id: row._id, doc, name: row.name || row._id,
       author: row.author || "", category: row.category, path});
   }
   for (const row of stacks) {

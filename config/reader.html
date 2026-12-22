@@ -149,7 +149,10 @@ try{
     book=await read("catalog");
     el("info").textContent="Сохранено песен: "+book.songs.length+" · Только просмотр";
     display();
-    const [,kind,id]=location.pathname.split("/");
+    const [,route,segment]=location.pathname.split("/");
+    const local=route==="song-local"||route==="songRead-local";
+    const kind=local?route.replace("-local",""):route;
+    const id=local?new URLSearchParams(location.search).get("id"):segment;
     if(kind==="song"||kind==="songRead"){
       const i=book.songs.findIndex(s=>s.id===id);
       if(i>=0)await openScore(book.songs,i);

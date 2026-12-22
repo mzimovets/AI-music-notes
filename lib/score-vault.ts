@@ -98,7 +98,7 @@ export async function removeScore(url: string) {
 // Служебные ключи без /uploads/ не могут совпасть с адресами файлов.
 // Снимок заменяется целиком. Старый остаётся читаемым до commit.
 export type Book = {
-  songs: {id: string; name: string; author: string; category: string; path: string}[];
+  songs: {id: string; doc?: import("./types").ServerSong; name: string; author: string; category: string; path: string}[];
   stacks: {id: string; name: string; published: boolean; entries: {id: string; reserve: boolean}[]}[];
   categories: {key: string; name: string}[];
 };
@@ -107,6 +107,20 @@ export async function activeBook(): Promise<Book | undefined> {
   return transaction("readonly", tx => {
     const value = tx.objectStore(files).get("catalog");
     return () => value.result;
+  });
+}
+
+export async function localSong(id: string) {
+  return transaction("readonly", tx => {
+    const store = tx.objectStore(files);
+    const access = store.get("access");
+    const catalog = store.get("catalog");
+    return () => {
+      if (!access.result?.name) return null;
+      const book: Book | undefined = catalog.result;
+      const doc = book?.songs.find(song => song.id === id)?.doc;
+      return doc?._id === id && doc.file?.filename ? doc : null;
+    };
   });
 }
 

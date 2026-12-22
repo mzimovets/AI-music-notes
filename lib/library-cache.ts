@@ -1,5 +1,6 @@
 "use client";
 
+import { songShells } from "./song-shell";
 import { reconcileBook } from "./offline-book";
 import { ensureReader, hasScore, readScore, removeScore, saveScore, digestScore as sha256 } from "./score-vault";
 import { getBackendBaseUrl, getUploadPath } from "./client-url";
@@ -33,6 +34,7 @@ interface Item {
 }
 interface Snapshot { songs: Item[]; stacks: Item[] }
 interface Index {
+  sharedPages?: boolean;
   removed: string[];
   garbage: string[];
   categories: SongCategory[];
@@ -216,7 +218,14 @@ export async function pageReady(url: string, version?: string) {
   }
   return true;
 }
+export const sharedSongPages = () =>
+  !!process.env.NEXT_PUBLIC_READER_SHA && typeof indexedDB !== "undefined";
+
+export async function songPagesReady() {
+  return (await Promise.all(songShells.map(url => pageReady(url, BUILD)))).every(Boolean);
+}
 export async function itemReady(item: Item, kind: "song" | "stack") {
+  if (kind === "song" && sharedSongPages()) return songPagesReady();
   for (const url of routes(item, kind)) if (!await pageReady(url, pageVersion(item))) return false;
   return true;
 }
@@ -455,16 +464,33 @@ async function sync() {
   }
 
   jobs.push(() => planPages(["/"], BUILD));
-  for (const song of songs.items) {
+  const useShells = sharedSongPages();
+  let templatesReady = false;
+  const commitSong = (song: Item, filename: string) => {
+    const old = index.filenames[song.id];
+    if (old && old !== filename) garbage.add(getUploadPath(old));
+    index.filenames[song.id] = filename;
+  };
+  // Одна пара HTML/RSC на вид. Старая версия файлов нужна до тех пор,
+  // пока и данные, и обе общие страницы не записаны.
+  jobs.push(async () => {
+    if (!useShells || !songs.items.length) return;
+    await planPages(songShells, BUILD, () => {
+      if (protectOldFiles) return;
+      templatesReady = true;
+      for (const song of songs.items) {
+        if (liveSongs.has(song.id) && song.filename && !unavailable.has(song.filename))
+          commitSong(song, song.filename);
+      }
+    });
+  });
+  if (!useShells) for (const song of songs.items) {
     if (!liveSongs.has(song.id)) continue;
     jobs.push(async () => {
       const filename = song.filename;
       if (!filename || unavailable.has(filename)) return;
-      await planPages(routes(song, "song"), pageVersion(song), () => {
-        const old = index.filenames[song.id];
-        if (old && old !== filename) garbage.add(getUploadPath(old));
-        index.filenames[song.id] = filename;
-      });
+      await planPages(routes(song, "song"), pageVersion(song),
+        () => commitSong(song, filename));
     });
   }
   for (const stack of stacks.items) if (liveStacks.has(stack.id)) jobs.push(async () => {
@@ -556,6 +582,17 @@ async function sync() {
     publish({ phase: "checking" });
   }
 
+  if (templatesReady && !failed && !index.sharedPages) {
+    // Только после успешной миграции. Не затрагиваем ноты, стопки и разделы.
+    for (const name of pageBuckets) {
+      const cache = await caches.open(name);
+      for (const request of await cache.keys()) {
+        if (/^\/(song|songRead)\/[^/]+$/.test(new URL(request.url).pathname))
+          await cache.delete(request, options);
+      }
+    }
+    index.sharedPages = true;
+  }
   const keep = new Set(Object.values(index.filenames).map(getUploadPath));
   bookPaths.forEach(url => keep.add(url));
   pdfPaths.forEach(url => keep.add(url));

@@ -1,4 +1,5 @@
 import { readScore, readerResponse, rememberReaderSession } from "../lib/score-vault";
+import { songShells } from "../lib/song-shell";
 import { defaultCache } from "@serwist/next/worker";
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist";
 import {
@@ -143,7 +144,7 @@ const serwist = new Serwist({
         if (request.headers.get("Next-Router-State-Tree")) return false;
         const path = new URL(request.url).pathname;
         return (
-          path === "/" ||
+          path === "/" || songShells.includes(path) ||
           // $ в конце обязателен: без него "/songs" и "/stacks" (списочные
           // API-маршруты, не страницы) тоже совпадали по префиксу "song"/
           // "stack" — и список нот кэшировался этим правилом с таймаутом
@@ -167,7 +168,7 @@ const serwist = new Serwist({
             const url = new URL(request.url);
             // Не подменяем HTML пакетами RSC. При пропаже сети можно
             // открыть книгу, даже если новая сборка загрузилась частично.
-            if (!cachedResponse || (!self.navigator.onLine && url.pathname === "/" &&
+            if ((!cachedResponse && !songShells.includes(url.pathname)) || (!self.navigator.onLine && url.pathname === "/" &&
                 !url.searchParams.has("full"))) {
               const reader = await readerResponse().catch(() => null);
               if (reader) return reader;
@@ -188,7 +189,7 @@ const serwist = new Serwist({
         if (!isRsc) return false;
         const path = new URL(request.url).pathname;
         return (
-          path === "/" ||
+          path === "/" || songShells.includes(path) ||
           /^\/(playlist|song|stack|stackView|songRead)(\/[^/]+)?$/.test(path)
         );
       },
@@ -225,6 +226,10 @@ serwist.setCatchHandler(async ({ request }) => {
   if (!isPage) return Response.error();
 
   const url = new URL(request.url);
+  if (url.origin === self.location.origin && songShells.includes(url.pathname)) {
+    const reader = await readerResponse().catch(() => null);
+    if (reader) return reader;
+  }
   if (url.origin === self.location.origin &&
       /^\/(?:$|(?:playlist|song|songRead|stack|stackView)\/[^/]+$)/.test(url.pathname)) {
     const reader = await readerResponse().catch(() => null);

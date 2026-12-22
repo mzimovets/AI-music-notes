@@ -1,3 +1,4 @@
+import { songLink } from "@/lib/song-shell";
 import { ServerSong } from "@/lib/types";
 import { getCategoryDisplay } from "@/lib/utils";
 import { Tooltip } from "@heroui/react";
@@ -21,7 +22,7 @@ export const SearchTableCell = ({
   switch (columnKey) {
     case "name":
       return (
-        <Link href={`/song/${song._id}`} className="text-foreground">
+        <Link prefetch={false} href={songLink(song._id)} className="text-foreground">
           <div className="flex flex-col">
             <p className="text-bold text-sm text-left">
               {song.name}
@@ -34,7 +35,7 @@ export const SearchTableCell = ({
       );
     case "role":
       return (
-        <Link href={`/song/${song._id}`} className="text-foreground">
+        <Link prefetch={false} href={songLink(song._id)} className="text-foreground">
           <div className="flex flex-col items-center justify-center">
             <p className="text-bold text-sm text-center">
               {song.author || "-"}

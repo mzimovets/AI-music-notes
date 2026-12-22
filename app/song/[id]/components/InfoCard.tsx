@@ -23,7 +23,6 @@ import { Input } from "@heroui/input";
 import { useSession } from "next-auth/react";
 import { recacheSong } from "@/lib/recache-song";
 import { recacheStack } from "@/lib/recache";
-import { useParams } from "next/navigation";
 import { evictPdfDocument, getPdfDocument } from "@/lib/pdf-doc-cache";
 
 import { getBackendBaseUrl, getUploadPath } from "@/lib/client-url";
@@ -37,7 +36,6 @@ export const InfoCard = () => {
   const [isDeleting, setIsDeleting] = useState(false);
 
   const router = useRouter();
-  const params = useParams<{ id: string }>();
   const context = useSongContext();
   const song = context.songResponse;
 
@@ -133,7 +131,7 @@ export const InfoCard = () => {
     }
 
     await editSong(song.doc._id, data);
-    await recacheSong(params.id);
+    await recacheSong(song.doc._id);
 
     /**
      * Стопки хранят копию песни целиком, вместе с именем файла. Сервер их

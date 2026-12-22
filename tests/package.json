@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "check": "node offline-check.mjs",
-    "check:cache": "node --test library-cache.mjs library-sync.mjs session.cjs",
+    "check:cache": "node --test library-cache.mjs library-sync.mjs session.cjs local-song.cjs",
     "check:vault": "node score-vault.cjs"
   },
   "dependencies": {

@@ -100,7 +100,7 @@ let ctx;
   console.log("OK migration 1 + 165, offline catalog");
   version=2;workerVersion++;
   await p.evaluate(async()=>{const r=await navigator.serviceWorker.ready;const ready=new Promise(resolve=>navigator.serviceWorker.addEventListener("controllerchange",resolve,{once:true}));await r.update();await ready});
-  await p.goto(origin+"/fixture?v="+version);fail="/song/s5";assert(!await run());assert.equal(uploads().length,0);
+  await p.goto(origin+"/fixture?v="+version);fail="/songRead-local";assert(!await run());assert.equal(uploads().length,0);
   assert(!requests.includes("/api/notes-reader"));
   console.log("OK new app build + SW, page failure, zero PDF transfers");
   fail="";assert(await run());songs[1].name="Свет";songs[1].updatedAt++;

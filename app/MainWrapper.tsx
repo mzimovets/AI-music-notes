@@ -7,7 +7,7 @@ export function MainWrapper({ children }: { children: React.ReactNode }) {
   const isStackView = pathname.startsWith("/stackView");
   const isSongRead = pathname.startsWith("/songRead");
   const isAuthPage = pathname.startsWith("/authPage");
-  const isSongPage = pathname.startsWith("/song/");
+  const isSongPage = pathname.startsWith("/song/") || pathname === "/song-local";
   const isStackPage = pathname.startsWith("/stack/");
 
   return (
