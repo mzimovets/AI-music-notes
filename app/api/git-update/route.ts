@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
 import { execFile } from "node:child_process";
+import { dirname } from "node:path";
 import { promisify } from "node:util";
 import { readFileSync, existsSync, statSync } from "node:fs";
 
@@ -45,6 +46,11 @@ function readLogTail(limit = 40): string[] {
  * интернета, и по одной цифре процента это не отличить от любой другой беды.
  */
 function explainFailure(log: string, stale: boolean): { reason: string; fix: string } {
+  if (/npm: command not found|node: command not found|Не найдена рабочая пара/.test(log))
+    return {
+      reason: "Служба обновления не нашла Node.js 24 и npm",
+      fix: "Проверьте установку Node.js и npm у пользователя pi. Текущая версия продолжает работать.",
+    };
   if (/Could not resolve host|Temporary failure in name resolution/.test(log))
     return {
       reason: "Плата не видит github.com: нет интернета или не работает DNS",
@@ -208,7 +214,7 @@ export async function POST(req: NextRequest) {
   try {
     // Отдельная служба переживает разрыв связи с планшетом и перезапуск фронтенда.
     await run("systemd-run", ["--user","--collect","--unit=music-update",
-      "--setenv=PATH="+process.env.PATH,"/bin/bash",APP_DIR+"/scripts/board-release.sh","online"],
+      "--setenv=PATH="+dirname(process.execPath)+":"+(process.env.PATH || "/usr/bin:/bin"),"/bin/bash",APP_DIR+"/scripts/board-release.sh","online"],
       {env:{...process.env,XDG_RUNTIME_DIR:"/run/user/"+uid},timeout:8000});
     return NextResponse.json({ok:true});
   } catch {

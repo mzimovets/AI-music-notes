@@ -1044,7 +1044,8 @@ export function WiFiManagerModal({ isOpen, onClose, onBoardOfflineChange, onDang
           if (data) {
             // Ответ сохраняем целиком — из него берётся живой вывод git и npm.
             // Без этого на экране крутился процент, а журнал оставался пустым
-            setUpdateInfo(data);
+            // Короткий опрос возвращает только журнал, без версий Git.
+            setUpdateInfo(prev => ({ ...prev, ...data }));
             if (data.updateProgress) setUpdateProgress(data.updateProgress);
             if (data.updateStage) setUpdateStage(data.updateStage);
             if (data.processStatus === "done") {
@@ -1868,6 +1869,10 @@ export function WiFiManagerModal({ isOpen, onClose, onBoardOfflineChange, onDang
                             >
                               {checking ? "Проверяю…" : "Обновить"}
                             </button>
+                          </div>
+                        ) : updateInfo.updateError ? (
+                          <div className="input-header" style={{ fontSize: 12, color: "#92400e" }}>
+                            {updateInfo.localSha ? "Установленная версия · " + updateInfo.localSha : "Обновление не завершено"}
                           </div>
                         ) : updateInfo.hasUpdate ? (
                           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>

@@ -44,6 +44,29 @@ if [ "$1" = rollback ]; then
   echo DONE
   exit
 fi
+# systemd не читает профиль интерактивного SSH. Используем тот же Node,
+# что у работающего приложения, затем проверяем установленные версии NVM.
+if [ "$1" != bundle ]; then
+  runtime=
+  find_runtime() {
+    local dir
+    for dir in "$@"; do
+      [ -x "$dir/node" ] && [ -x "$dir/npm" ] || continue
+      "$dir/node" -e 'process.exit(+process.versions.node.split(".")[0] === 24 ? 0 : 1)' || continue
+      PATH="$dir:$PATH" "$dir/npm" --version >/dev/null 2>&1 || continue
+      runtime=$dir
+      return 0
+    done
+    return 1
+  }
+  node_bin=$(command -v node || true)
+  if ! find_runtime "${node_bin%/*}" "${NVM_DIR:-$HOME/.nvm}"/versions/node/v24.*/bin /usr/local/bin /usr/bin; then
+    echo "error: Не найдена рабочая пара Node.js 24 и npm"
+    failed
+  fi
+  export PATH="$runtime:$PATH"
+  echo "Node $(node -v), npm $(npm -v)"
+fi
 echo PULLING
 if [ "$1" = bundle ]; then
   git fetch --no-tags "$2/code.bundle" "refs/heads/$branch"
