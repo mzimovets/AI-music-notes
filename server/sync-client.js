@@ -20,7 +20,7 @@ import {
   pushSongToRemote,
   pushFileToRemote,
   pushStackToRemote,
-  flushOutbox, hasQueuedChanges, INTERNET_URL,
+  flushOutbox, hasQueuedChanges, heldVersions, INTERNET_URL,
 } from "./push-remote.js";
 import { recordClockOffset } from "./clock-offset.js";
 
@@ -166,6 +166,7 @@ export async function fullReconciliation() {
     return;
   }
 
+  const held = heldVersions();
   const remoteSongSet = new Set(remoteIds.songIds);
   const remoteStackSet = new Set(remoteIds.stackIds);
   const songsWithMissingFiles = remoteIds.songsWithMissingFiles || [];
@@ -177,7 +178,7 @@ export async function fullReconciliation() {
   });
   let pushedSongs = 0;
   for (const doc of localSongs) {
-    if (!remoteSongSet.has(doc._id)) {
+    if (!held.has(doc._id) && !remoteSongSet.has(doc._id)) {
       try {
         await pushSongToRemote(doc);
         pushedSongs++;
@@ -197,6 +198,7 @@ export async function fullReconciliation() {
       `[sync/reconcile] На мастере отсутствует ${songsWithMissingFiles.length} файл(ов), восстанавливаю...`,
     );
     for (const { _id, filename, mimetype } of songsWithMissingFiles) {
+      if (held.has(_id)) continue;
       try {
         await pushFileToRemote(filename, mimetype);
         restoredFiles++;
@@ -216,7 +218,7 @@ export async function fullReconciliation() {
   });
   let pushedStacks = 0;
   for (const doc of localStacks) {
-    if (!remoteStackSet.has(doc._id)) {
+    if (!held.has(doc._id) && !remoteStackSet.has(doc._id)) {
       try {
         await pushStackToRemote(doc);
         pushedStacks++;
@@ -268,12 +270,16 @@ async function pullChanges() {
   try {
     const res = await fetch(`${INTERNET_URL}/api/sync/export?since=${since}`, {
       headers: { Authorization: `Bearer ${SYNC_API_KEY}` },
-      signal: AbortSignal.timeout(120_000),
+      redirect: "error",
+      signal: AbortSignal.timeout(300_000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const headersMs = Date.now() - syncStartTs;
     const responseText = await res.text();
     deltaBytes = Buffer.byteLength(responseText, "utf8");
     data = JSON.parse(responseText);
+    console.log("[sync] Каталог получен", {headersMs, totalMs:Date.now()-syncStartTs,
+      bytes:deltaBytes, encoding:res.headers.get("content-encoding") || "identity"});
   } catch (e) {
     console.error("[sync] Не удалось получить данные с мастера:", e.message);
     return;
@@ -443,7 +449,7 @@ async function pullChanges() {
       : "lag=n/a (нет изменений)";
 
   console.log(
-    `[sync] Готово: +${songs.length} песен, +${stacks.length} стопок,` +
+    `[sync] ${complete ? "Сверка завершена" : "Сверка неполная"}: +${songs.length} песен, +${stacks.length} стопок,` +
       ` удалено: ${deletedSongIds.length + deletedStackIds.length}` +
       ` | ${deltaBytes} байт (reduction=${(reductionRatio * 100).toFixed(1)}%)` +
       ` | ${lagInfo}`,

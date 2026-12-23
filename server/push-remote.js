@@ -137,7 +137,17 @@ function removeFromOutbox(doc) {
     (e.updatedAt || e.deletedAt || 0) > (doc.updatedAt || doc.deletedAt || 0)));
 }
 
+// При переносе долго не работавшей платы отделяем прежнюю очередь от новых правок.
+const reviewDir = path.join(__dirname, "backups", "sync-review");
+export function heldVersions() {
+  const file = path.join(reviewDir, "before.json");
+  if (!fs.existsSync(file)) return new Map();
+  return new Map(JSON.parse(fs.readFileSync(file, "utf8")).map(doc =>
+    [doc._id, doc.deletedAt || doc.updatedAt || 0]));
+}
+
 export async function flushOutbox(master = new Map()) {
+  const held = heldVersions();
   const entries = loadOutbox();
   if (!entries.length) return;
 
@@ -147,6 +157,13 @@ export async function flushOutbox(master = new Map()) {
     // Архивируем вытесненные изменения, не подменяем ими данные сайта.
     if (remote && (remote.deletedAt || (remote.updatedAt || 0) >= (doc.deletedAt || doc.updatedAt || 0))) {
       fs.appendFileSync(OUTBOX_FILE + ".superseded", JSON.stringify(doc) + "\n", {mode:0o600});
+      removeFromOutbox(doc);
+      continue;
+    }
+    if (held.has(doc._id) && held.get(doc._id) >= (doc.deletedAt || doc.updatedAt || 0)) {
+      const row = {reason:remote ? "Плата новее" : "Только на плате",
+        type:doc.docType, name:doc.name || doc.title || doc._id, id:doc._id};
+      fs.appendFileSync(path.join(reviewDir,"pending.jsonl"), JSON.stringify(row)+"\n", {mode:0o600});
       removeFromOutbox(doc);
       continue;
     }

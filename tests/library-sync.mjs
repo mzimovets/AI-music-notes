@@ -85,6 +85,16 @@ test("Сайт и плата синхронизируют файлы в обе �
   assert.equal(JSON.parse(fs.readFileSync(queue)).length,0);
   assert.equal(fs.readFileSync(queue+".superseded","utf8").trim().split("\n").length,2);
   assert.equal(fs.readFileSync(path.join(root,"pi/uploads/cover.jpg"),"utf8"),"cover bytes");
+  const review = path.join(root,"pi/backups/sync-review");
+  fs.mkdirSync(review,{recursive:true});
+  const held = [{...stack, _id:"onlyPi"}, {...stack, updatedAt:Date.now()+10000, name:"Новая"}];
+  fs.writeFileSync(path.join(review,"before.json"), JSON.stringify(held));
+  fs.writeFileSync(queue,JSON.stringify(held));
+  await syncFromInternet();
+  assert.equal(await find(web,"onlyPi"),null);
+  assert.equal((await find(web,"s")).name,undefined);
+  assert.equal(fs.readFileSync(path.join(review,"pending.jsonl"),"utf8").trim().split("\n").length,2);
+  assert.equal(JSON.parse(fs.readFileSync(queue)).length,0);
   await pushSongToRemote({...song,deletedAt:1,updatedAt:1});
   await pushStackToRemote({...stack,updatedAt:1,name:"старое"});
   assert.equal((await find(web,"a")).deletedAt,undefined);
