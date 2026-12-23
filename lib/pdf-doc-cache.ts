@@ -16,6 +16,11 @@ type PdfDocument = any;
 
 const docs = new Map<string, Promise<PdfDocument>>();
 
+const resolved = new WeakMap<object, Promise<PdfDocument>>();
+export function isCurrentPdf(url: string, pdf: object) {
+  return docs.has(url) && docs.get(url) === resolved.get(pdf);
+}
+
 let pdfjsLibPromise: Promise<any> | null = null;
 
 function loadPdfjsLib() {
@@ -106,6 +111,7 @@ export function getPdfDocument(url: string): Promise<PdfDocument> {
   });
 
   docs.set(url, promise);
+  promise.then(pdf => resolved.set(pdf, promise)).catch(() => {});
   return promise;
 }
 

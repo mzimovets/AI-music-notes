@@ -1,12 +1,14 @@
 "use client";
-import { useState } from "react";
+import { FirstPage } from "@/lib/song-opening";
+import { useContext, useState } from "react";
 import { Pagination } from "@heroui/pagination";
 import { PdfPageCard } from "@/components/PdfPageCard";
 import { SwarrowIconWithCircle } from "@/components/swarrow";
 import { EyeSongPageView } from "@/components/EyeSongPageView";
 
 export const DocViewer = ({ fileUrl, songId }: { fileUrl: string | File; songId?: string }) => {
-  const [pdfDoc, setPdfDoc] = useState<any>(null);
+  const frame = useContext(FirstPage);
+  const [pdfDoc, setPdfDoc] = useState<any>(frame?.url === fileUrl ? frame.pdf : null);
   const [pageNum, setPageNum] = useState<number>(1);
 
   return (

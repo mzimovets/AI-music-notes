@@ -1,6 +1,6 @@
 "use client";
 
-import { songLink } from "@/lib/song-shell";
+import { SongLink } from "@/components/SongLink";
 import { Pagination } from "@heroui/react";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
@@ -23,15 +23,15 @@ const SongRow = memo(function SongRow({ song, handlers }: {
   return (
     <tr className="flex flex-col gap-1 rounded-2xl bg-white px-4 py-3 shadow-sm md:table-row md:h-[52px] md:even:bg-default-100 md:shadow-none">
       <td className="md:pl-4 md:pr-2">
-        <Link prefetch={false} href={songLink(song._id)}
+        <SongLink id={song._id}
           className="block break-words py-1 text-sm leading-5 text-foreground hover:underline">
           {song.name}
-        </Link>
+        </SongLink>
       </td>
       <td className="text-sm text-default-600 md:px-2 md:text-center">
-        <Link prefetch={false} href={songLink(song._id)} className="block break-words py-1">
+        <SongLink id={song._id} className="block break-words py-1">
           {song.author || "—"}
-        </Link>
+        </SongLink>
       </td>
       {handlers && (
         <td className="mt-1 border-t border-default-100 pt-1 md:mt-0 md:border-0 md:pr-3 md:pt-0">

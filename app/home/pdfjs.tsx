@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import { FirstPage } from "@/lib/song-opening";
+import React, { useContext, useLayoutEffect, useEffect, useRef, useState } from "react";
 import { getPdfDocument, getPdfDocumentFromData } from "@/lib/pdf-doc-cache";
 import { queuePageRender, isBottomDrawn } from "@/lib/pdf-render-queue";
 import { watchResume } from "@/lib/measure-on-resume";
@@ -15,11 +16,20 @@ interface PdfViewerProps {
 }
 
 export default function Pdfjs({ fileUrl, pageNum, setPdfDoc, onLoadStart, onLoadEnd }: PdfViewerProps) {
+  const frame = useContext(FirstPage);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const setPdfDocRef = useRef(setPdfDoc);
   const onLoadStartRef = useRef(onLoadStart);
   const onLoadEndRef = useRef(onLoadEnd);
-  const [pdfDoc, setPdfDocState] = useState<any>(null);
+  const [pdfDoc, setPdfDocState] = useState<any>(frame?.url === fileUrl ? frame.pdf : null);
+  const prepared = frame && frame.url === fileUrl && frame.pdf === pdfDoc && pageNum === 1 ? frame.canvas : null;
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!prepared || !canvas) return;
+    canvas.width = prepared.width;
+    canvas.height = prepared.height;
+    canvas.getContext("2d")?.drawImage(prepared, 0, 0);
+  }, [prepared]);
   const [scale] = useState(1);
   const [containerWidth, setContainerWidth] = useState(0);
   const [renderError, setRenderError] = useState<string | null>(null);
@@ -152,6 +162,11 @@ export default function Pdfjs({ fileUrl, pageNum, setPdfDoc, onLoadStart, onLoad
       return;
     }
 
+    if (prepared && prepared.width >= Math.floor(containerWidth * Math.min(window.devicePixelRatio || 1, 2))) {
+      onLoadEndRef.current?.();
+      return;
+    }
+    let cancelled = false;
     let renderTask: any = null;
 
     const renderPage = async (num: number, userScale: number) => {
@@ -170,8 +185,8 @@ export default function Pdfjs({ fileUrl, pageNum, setPdfDoc, onLoadStart, onLoad
         const outputScale = Math.min(window.devicePixelRatio || 1, 2);
         const baseScale = (containerWidth / base.width) * userScale;
 
-        const canvas = canvasRef.current;
-        if (!canvas) return;
+        if (cancelled || !canvasRef.current) return;
+        const canvas = frame ? document.createElement("canvas") : canvasRef.current;
         const context = canvas.getContext("2d");
         if (!context) return;
 
@@ -183,7 +198,8 @@ export default function Pdfjs({ fileUrl, pageNum, setPdfDoc, onLoadStart, onLoad
         context.setTransform(1, 0, 0, 1, 0, 0);
         context.scale(outputScale, outputScale);
 
-        await queuePageRender(`${pdfDoc.fingerprints?.[0] ?? "doc"}#${num}`, async () => {
+        await queuePageRender(`${typeof fileUrl === "string" ? fileUrl : pdfDoc.fingerprints?.[0] ?? "doc"}#${num}`, async () => {
+          if (cancelled) return;
           // Заливка белым и проверка нижней строки: страница, нарисованная
           // наполовину, не должна остаться на экране. Подробности — в
           // pdf-render-queue.ts
@@ -199,7 +215,7 @@ export default function Pdfjs({ fileUrl, pageNum, setPdfDoc, onLoadStart, onLoad
             });
             await renderTask.promise;
 
-            if (isBottomDrawn(canvas)) return;
+            if (cancelled || isBottomDrawn(canvas)) break;
 
             // Список команд рисования, разобранный с обрывом, остаётся в
             // объекте страницы и проигрывается снова при каждой следующей
@@ -208,24 +224,29 @@ export default function Pdfjs({ fileUrl, pageNum, setPdfDoc, onLoadStart, onLoad
             try { page.cleanup(); } catch {}
           }
         });
+        const visible = canvasRef.current;
+        if (cancelled || !visible || visible === canvas) return;
+        visible.width = canvas.width;
+        visible.height = canvas.height;
+        visible.getContext("2d")?.drawImage(canvas, 0, 0);
+        canvas.width = canvas.height = 0;
       } catch (err: any) {
-        if (err?.name !== "RenderingCancelledException") {
+        if (!cancelled && err?.name !== "RenderingCancelledException") {
           console.error("Ошибка при рендеринге страницы PDF:", err);
           setRenderError(`${err?.name}: ${err?.message}`);
         }
       } finally {
-        // Без проверки на актуальность эффекта: при быстром листании он
-        // успевает смениться, и страница осталась бы в загрузке навсегда
-        onLoadEndRef.current?.();
+        if (!cancelled) onLoadEndRef.current?.();
       }
     };
 
     renderPage(pageNum, scale);
 
     return () => {
+      cancelled = true;
       try { renderTask?.cancel(); } catch {}
     };
-  }, [containerWidth, pageNum, pdfDoc, scale, docFailed]);
+  }, [containerWidth, pageNum, pdfDoc, scale, docFailed, prepared, frame]);
 
   return (
     <div

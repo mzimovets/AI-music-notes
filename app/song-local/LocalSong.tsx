@@ -1,6 +1,7 @@
 "use client";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { FirstPage, preparedSong, consumeOpening } from "@/lib/song-opening";
+import { useLayoutEffect, useEffect, useState, type ReactNode } from "react";
 import { SongContextProvider } from "../song/[id]/SongContextProvider";
 import { localSong } from "@/lib/score-vault";
 import { legacySongLink } from "@/lib/song-shell";
@@ -11,12 +12,14 @@ import type { ServerSong } from "@/lib/types";
 export function LocalSong({ children, reading = false }: { children: ReactNode; reading?: boolean }) {
   const router = useRouter();
   const id = useSearchParams().get("id") || "";
-  const [doc, setDoc] = useState<ServerSong | null>(null);
+  const [opening] = useState(() => preparedSong(id, reading));
+  useLayoutEffect(() => { consumeOpening(opening); }, [opening]);
+  const [doc, setDoc] = useState<ServerSong | null>(opening?.song ?? null);
   const [error, setError] = useState(false);
   useEffect(() => {
     let cancelled = false;
     const fallback = legacySongLink(id, reading);
-    setDoc(null);
+    setDoc(previous => previous?._id === id ? previous : null);
     setError(false);
     if (!fallback) { setError(true); return; }
     let request = 0;
@@ -30,7 +33,7 @@ export function LocalSong({ children, reading = false }: { children: ReactNode; 
         router.replace(fallback!);
         return;
       }
-      setDoc(song);
+      setDoc(previous => previous && JSON.stringify(previous) === JSON.stringify(song) ? previous : song);
     }
     const refresh = () => { void read().catch(() => { if (!cancelled) router.replace(fallback); }); };
     refresh();
@@ -44,5 +47,6 @@ export function LocalSong({ children, reading = false }: { children: ReactNode; 
   }, [id, reading, router]);
   if (error) return <a href="/">Вернуться в библиотеку</a>;
   if (!doc || doc._id !== id) return null;
-  return <SongContextProvider key={id + "/" + doc.file?.filename} songResponse={{ status: "ok", doc }}>{children}</SongContextProvider>;
+  const frame = opening?.song === doc ? opening.frame : null;
+  return <FirstPage.Provider value={frame}><SongContextProvider key={id + "/" + doc.file?.filename} songResponse={{ status: "ok", doc }}>{children}</SongContextProvider></FirstPage.Provider>;
 }

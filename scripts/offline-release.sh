@@ -5,13 +5,23 @@ cd /home/AI-music-notes
 base=aec41fb648e46a8f36006765b8167440e8949778
 original=/home/.music-offline-backup
 state=$original
-# Второй выпуск не заменяет первую резервную копию.
-if [ -f "$original/target" ] && { [ "$1" != rollback ] || [ -f "$original.patch/target" ]; }; then
-  base=$(cat "$original/target")
-  state=$original.patch
-fi
 exec 9>/home/.music-release.lock
 flock -n 9 || exit 1
+# Каждой сборке соответствует своя точка возврата. После отката
+# снова доступна предыдущая. Первые две папки сохраняют прежние имена.
+level=0
+while [ -f "$state/target" ]; do
+  previous=$state
+  previousBase=$base
+  base=$(cat "$state/target")
+  level=$((level+1))
+  state=$original.patch
+  if [ "$level" -gt 1 ]; then state=$original.patch-$level; fi
+done
+if [ "$1" = rollback ] && [ "$level" -gt 0 ]; then
+  state=$previous
+  base=$previousBase
+fi
 front=ai-music-front
 verify_release() {
   local url i

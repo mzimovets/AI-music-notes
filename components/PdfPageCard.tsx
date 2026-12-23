@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { FirstPage } from "@/lib/song-opening";
+import { useContext, useEffect, useState } from "react";
 
 import Pdfjs from "@/app/home/pdfjs";
 import { Card } from "@heroui/card";
@@ -26,6 +27,8 @@ export const PdfPageCard = ({
   cardClassName,
   skeletonClassName,
 }: PdfPageCardProps) => {
+  const frame = useContext(FirstPage);
+  const hasFrame = pageNum === 1 && frame?.url === fileUrl;
   const [isLoading, setIsLoading] = useState(true);
   const [showSkeleton, setShowSkeleton] = useState(false);
   useEffect(() => {
@@ -45,7 +48,7 @@ export const PdfPageCard = ({
         cardClassName,
       )}
     >
-      {isLoading && showSkeleton && (
+      {!hasFrame && isLoading && showSkeleton && (
         <Skeleton
           className={clsx(
             "absolute inset-0 z-10 rounded-xl",

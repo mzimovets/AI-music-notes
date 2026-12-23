@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, useCallback } from "react";
+import { FirstPage } from "@/lib/song-opening";
+import { useContext, useEffect, useRef, useState, useCallback } from "react";
 import { CloseReadButton } from "./components/CloseReadButton";
 import { StackViewer } from "@/app/stackView/[id]/components/StackViewer";
 import { ScrollToTop } from "@/app/stack/[id]/components/ScrollToTopButton";
@@ -21,7 +22,7 @@ export default function SongReadPage() {
   const { songResponse } = useSongContext();
   const { data: session, status: sessionStatus } = useSession();
   const isSinger =
-    sessionStatus === "loading" ? true : session?.user?.role !== "регент";
+    sessionStatus === "loading" ? true : (session?.user as {role?: string} | undefined)?.role !== "регент";
 
   const [showButton, setShowButton] = useState(true);
   const [lastScrollY, setLastScrollY] = useState(0);
@@ -39,7 +40,11 @@ export default function SongReadPage() {
   const [viewerHeight, setViewerHeight] = useState(() =>
     typeof window !== "undefined" ? Math.max(400, window.innerHeight) : 600,
   );
-  const [plan, setPlan] = useState<PlanPage[]>([]);
+  const frame = useContext(FirstPage);
+  const [plan, setPlan] = useState<PlanPage[]>(() => frame ?
+    Array.from({ length: frame.pdf.numPages }, (_, i) => ({
+      kind: "doc" as const, url: frame.url, pageInDoc: i + 1,
+    })) : []);
 
   const startHideTimer = useCallback(() => {
     clearTimeout(hideTimer.current);
@@ -97,7 +102,7 @@ export default function SongReadPage() {
   // План для одной ноты — просто её страницы подряд. Документ берётся из
   // общего кэша, поэтому отдельной загрузки файла здесь больше нет
   useEffect(() => {
-    if (!fileUrl) return;
+    if (!fileUrl || frame?.url === fileUrl) return;
     let cancelled = false;
 
     (async () => {
@@ -117,7 +122,7 @@ export default function SongReadPage() {
     return () => {
       cancelled = true;
     };
-  }, [fileUrl]);
+  }, [fileUrl, frame]);
 
   // Тап в режиме книги — показать/скрыть с таймером
   const handleBookTap = useCallback(() => {

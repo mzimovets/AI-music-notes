@@ -1,6 +1,7 @@
 "use client";
+import { FirstPage } from "@/lib/song-opening";
 import {
-  useEffect,
+  useLayoutEffect, useContext, useEffect,
   useRef,
   useImperativeHandle,
   forwardRef,
@@ -94,9 +95,27 @@ function PdfPage({
   const isDoc = page.kind === "doc";
   const docKey = isDoc ? page.url : "";
   const pageInDoc = isDoc ? page.pageInDoc : 0;
+  const frame = useContext(FirstPage);
+  const prepared = frame && frame.url === docKey && pageInDoc === 1 ? frame.canvas : null;
+  useLayoutEffect(() => {
+    const node = containerRef.current;
+    if (!node || !prepared) return;
+    const ratio = Math.min(targetHeight / prepared.height, (maxWidth || Infinity) / prepared.width);
+    const canvas = document.createElement("canvas");
+    canvas.width = prepared.width;
+    canvas.height = prepared.height;
+    canvas.style.display = "block";
+    canvas.style.width = node.style.width = prepared.width * ratio + "px";
+    canvas.style.height = node.style.height = prepared.height * ratio + "px";
+    canvas.getContext("2d")?.drawImage(prepared, 0, 0);
+    releaseCanvases(node.querySelectorAll("canvas"));
+    node.replaceChildren(canvas);
+  }, [prepared, targetHeight, maxWidth]);
 
   useEffect(() => {
     if (!isDoc || !containerRef.current) return;
+    if (prepared && Math.min(targetHeight / prepared.height, (maxWidth || Infinity) / prepared.width)
+        * Math.min(window.devicePixelRatio || 1, 2) <= 1) return;
     let cancelled = false;
 
     let renderTask: any = null;
@@ -207,7 +226,7 @@ function PdfPage({
       if (renderTask && activePage) pagesNeedingReparse.add(activePage);
       try { renderTask?.cancel(); } catch {}
     };
-  }, [isDoc, docKey, pageInDoc, targetHeight, maxWidth]);
+  }, [isDoc, docKey, pageInDoc, targetHeight, maxWidth, prepared]);
 
   // Отдельно от отрисовки: при перерисовке полосы заменяются на месте, а вот
   // при уходе страницы с экрана их память надо вернуть, не дожидаясь сборки мусора
@@ -343,6 +362,11 @@ export const SwipeBookViewer = forwardRef<SwipeBookViewerHandle, SwipeBookViewer
          * настоящее изменение (поворот экрана) не потеряется, применится
          * на три четверти секунды позже. Увеличение неопасно сразу
          */
+        if (!applied) {
+          applied = height;
+          setMeasuredHeight(height);
+          return;
+        }
         const delay = height < applied ? 900 : 120;
         settleTimer = window.setTimeout(() => {
           applied = height;
