@@ -29,7 +29,7 @@ const song = i => ({_id:"s"+i,docType:"song",name:"Песня "+i,updatedAt:1,ca
 let songs=Array.from({length:166},(_,i)=>song(i));
 let stacks=[{_id:"program",docType:"stack",updatedAt:1,isPublished:true,name:"Служба",
   songs:[songs[1],{...songs[2],isReserve:true}]},{_id:"draft",docType:"stack",name:"Черновик",songs:[]}];
-let deleted=[], local=false, fail="", version=1, session=true, sw, reader, workerVersion=1;
+let deleted=[], local=false, fail="", version=1, session=true, sw, workerVersion=1;
 const requests=[], clients={};
 const production = process.env.TEST_BUILT_SW === "1";
 const server=http.createServer((req,res)=>{
@@ -46,7 +46,6 @@ const server=http.createServer((req,res)=>{
   }
   if(p==="/fixture")return send("text/html",'<script src="/fixture.js?v='+version+'"></script>');
   if(p==="/fixture.js")return send("text/javascript",clients[version]);
-  if(p==="/api/notes-reader")return send("text/html",reader);
   if(p==="/api/auth/session")return json(session?{user:{name:"Тест",role:"певчий"},expires:new Date(Date.now()+3600000).toISOString()}:{});
   if(p==="/categories")return json({status:"ok",items:[{key:"other",name:"Другое",image:"/songs/other.jpg"}]});
   if(p==="/songs"||p==="/stacks")return json({status:"ok",docs:p==="/songs"?songs:stacks,local,deleted:p==="/songs"?deleted:[]});
@@ -57,9 +56,6 @@ const server=http.createServer((req,res)=>{
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),"notes-vault-"));
 let ctx;
 (async()=>{
-  const {makeReader}=await import("../config/reader.mjs");
-  reader=makeReader();
-  if(production) assert.equal(sha(reader),sha(fs.readFileSync(".next/server/app/api/notes-reader.body")));
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   const origin="http://127.0.0.1:"+server.address().port;
   const opts={bundle:true,write:false,define:{"self.__SW_MANIFEST":"[]","process.env.NODE_ENV":'"production"'}};
@@ -67,8 +63,7 @@ let ctx;
   for(const id of [1,2,3]){
     clients[id]=(await build({...opts,stdin:{contents:'import * as lib from "./lib/library-cache";import * as vault from "./lib/score-vault";window.lib=lib;window.vault=vault;',resolveDir:process.cwd()},
       define:{...opts.define,"process.env":"{}","process.env.NEXT_PUBLIC_BUILD_ID":JSON.stringify("build"+id),
-        "process.env.NEXT_PUBLIC_BROWSER_BACK_URL":JSON.stringify(origin),
-        "process.env.NEXT_PUBLIC_READER_SHA":JSON.stringify(id===3?sha("new"):sha(reader))},
+        "process.env.NEXT_PUBLIC_BROWSER_BACK_URL":JSON.stringify(origin)},
       alias:{"pdfjs-dist/build/pdf":"pdfjs-dist/build/pdf.mjs"},
     })).outputFiles[0].contents;
   }
@@ -133,25 +128,22 @@ let ctx;
   await p.evaluate(()=>caches.delete("uploads-cache"));
   assert(await run());assert.equal(uploads().length,0);
   console.log("OK recovery of 165 PDFs from IndexedDB with zero transfers");
-  version=3;await p.goto(origin+"/fixture?v="+version);fail="/api/notes-reader";assert(!await run());fail="";
-  await p.evaluate(async()=>{await fetch("/api/auth/session");for(const name of await caches.keys())await caches.delete(name)});
+  version=3;await p.goto(origin+"/fixture?v="+version);assert(await run());assert.equal(uploads().length,0);
+  assert(!requests.includes("/api/notes-reader"));
+  assert.equal((await p.evaluate(()=>vault.localSong("s1"))).name,"Свет");
   await ctx.close(); server.close(); server.closeAllConnections(); p=await launch();
   // Сервер уже выключен. Эмуляция Playwright в WebKit блокирует сам переход до SW.
   if(process.env.TEST_WEBKIT!=="1")await ctx.setOffline(true);
   const opened=await p.goto(origin+"/");console.log("cold",opened?.status(),opened?.fromServiceWorker(),(await p.locator("body").innerText()).slice(0,125));
-  await p.getByText("Служба",{exact:false}).first().click();
-  assert.equal(await p.getByText("Черновик",{exact:false}).count(),0);
-  await p.getByText("Резерв",{exact:false}).waitFor();
-  await p.getByText("Свет",{exact:true}).click();
-  await p.locator("canvas").nth(1).waitFor();
-  assert(await p.evaluate(()=>{const c=document.querySelector("canvas");return c.getContext("2d").getImageData(c.width/5,c.height*0.85,1,1).data[0]<50}));
-  console.log("OK browser restart, offline, zero Cache Storage, two rendered pages and reserve");
-  await p.goto(origin+"/offline-notes");
-  await p.getByText("Свет",{exact:true}).waitFor();
-  assert.equal(await p.getByText("Черновик",{exact:false}).count(),0);
-  await p.evaluate(()=>localStorage.setItem("notes-signed-out","1"));await p.reload();
-  await p.getByText("Войти",{exact:true}).waitFor();assert.equal(await p.locator(".row").count(),0);
-  console.log("OK hidden drafts, signed-out reader locked");
+  for(const path of ["/","/playlist/other","/song-local?id=s1","/songRead-local?id=s1","/stackView/program"]) {
+    const response=await p.goto(origin+path);
+    assert(response.fromServiceWorker());
+    assert.equal(await p.locator("body").innerText(),"page "+path.split("?")[0]);
+    assert.equal(await p.evaluate(async url=>(await fetch(url,{headers:{RSC:"1"}})).text(),path),"page "+path.split("?")[0]);
+  }
+  assert.equal(await p.evaluate(async()=>(await fetch("/api/auth/session")).json().then(x=>x.user.name)),"Тест");
+  assert.equal(await p.evaluate(async()=>(await fetch("/uploads/1.pdf")).text().then(x=>x.slice(0,5))),"%PDF-");
+  console.log("OK offline restart, regular HTML, RSC, session and PDF");
 })().catch(err=>{console.error(err.stack?.slice(0,700));process.exitCode=1}).finally(async()=>{
   await ctx?.close();server.close();server.closeAllConnections();fs.rmSync(profile,{recursive:true,force:true});
 });

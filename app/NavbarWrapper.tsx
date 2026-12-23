@@ -12,5 +12,5 @@ export function NavbarWrapper() {
     pathname.startsWith("/songRead")
   )
     return null; // скрываем на /stackView
-  return <NavbarNoteLib />;
+  return <NavbarNoteLib inStack={pathname.startsWith("/stack")} />;
 }

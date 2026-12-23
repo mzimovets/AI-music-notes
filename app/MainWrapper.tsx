@@ -1,9 +1,18 @@
 "use client";
 
+import { useLayoutEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 
 export function MainWrapper({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const previous = useRef("");
+  useLayoutEffect(() => {
+    // При возврате из карточки сохраняем восстановленное место в списке.
+    if (pathname.startsWith("/playlist/") && !/^\/song(?:-local|\/)/.test(previous.current)) {
+      window.scrollTo({top: 0, left: 0, behavior: "instant"});
+    }
+    previous.current = pathname;
+  }, [pathname]);
   const isStackView = pathname.startsWith("/stackView");
   const isSongRead = pathname.startsWith("/songRead");
   const isAuthPage = pathname.startsWith("/authPage");

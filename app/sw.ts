@@ -1,4 +1,4 @@
-import { readScore, readerResponse, rememberReaderSession } from "../lib/score-vault";
+import { readScore, rememberReaderSession } from "../lib/score-vault";
 import { songShells } from "../lib/song-shell";
 import { defaultCache } from "@serwist/next/worker";
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist";
@@ -24,12 +24,6 @@ const serwist = new Serwist({
   clientsClaim: true,
   navigationPreload: true,
   runtimeCaching: [
-    {
-      matcher: ({url,request}) => url.origin === self.location.origin &&
-        url.pathname === "/offline-notes" && request.mode === "navigate",
-      handler: async () => (await readerResponse().catch(() => null)) ??
-        Response.redirect(new URL("/", self.location.origin).href, 302),
-    },
     // Живое состояние платы кэшировать нельзя по смыслу. Общее правило Serwist
     // для /api/* отдавало вчерашний ответ, когда плата выключена, — приложение
     // показывало её в сети, а индикатор мигал на чередовании удачных и
@@ -62,13 +56,13 @@ const serwist = new Serwist({
     // Кэшируем сессию NextAuth — без этого оффлайн видно "не авторизован"
     // (defaultCache ставит /api/auth/* как NetworkOnly — переопределяем ДО него)
     {
-      matcher: ({url}) => url.origin === self.location.origin && url.pathname === "/api/auth/session",
+      matcher: ({url}) => url.origin === location.origin && url.pathname === "/api/auth/session",
       handler: new NetworkFirst({
         cacheName: "auth-session",
         networkTimeoutSeconds: 3,
         plugins: [
           {
-            cacheKeyWillBeUsed: async () => new URL("/api/auth/session", self.location.origin).href,
+            cacheKeyWillBeUsed: async () => new URL("/api/auth/session", location.origin).href,
             async fetchDidSucceed({response}) {
               if (response.status === 401 || response.status === 403) {
                 await caches.delete("auth-session").catch(() => {});
@@ -135,6 +129,19 @@ const serwist = new Serwist({
         ],
       }),
     },
+    // Обе страницы песни статические, идентификатор читает клиент.
+    // При смене сборки старый шаблон остаётся доступен при обрыве связи.
+    {
+      matcher: ({url}) => url.origin === location.origin && songShells.includes(url.pathname),
+      handler: async ({ request }) => {
+        const rsc = request.headers.get("RSC") === "1" || request.headers.has("Next-Router-State-Tree");
+        const cache = await caches.open(rsc ? "pages-rsc-app" : "pages");
+        const hit = await cache.match(request, { ignoreSearch: true, ignoreVary: true });
+        if (hit && hit.headers.get("x-notes-revision") === process.env.NEXT_PUBLIC_BUILD_ID) return hit;
+        try { return await fetch(request); }
+        catch (error) { if (hit) return hit; throw error; }
+      },
+    },
     // HTML страниц — только не-RSC запросы
     {
       matcher: ({ request }: { request: Request }) => {
@@ -144,7 +151,7 @@ const serwist = new Serwist({
         if (request.headers.get("Next-Router-State-Tree")) return false;
         const path = new URL(request.url).pathname;
         return (
-          path === "/" || songShells.includes(path) ||
+          path === "/" ||
           // $ в конце обязателен: без него "/songs" и "/stacks" (списочные
           // API-маршруты, не страницы) тоже совпадали по префиксу "song"/
           // "stack" — и список нот кэшировался этим правилом с таймаутом
@@ -163,18 +170,6 @@ const serwist = new Serwist({
         matchOptions: { ignoreVary: true, ignoreSearch: true },
         plugins: [{
           cacheWillUpdate: async () => null,
-          async cachedResponseWillBeUsed({request, cachedResponse}) {
-            if (request.mode !== "navigate") return cachedResponse ?? null;
-            const url = new URL(request.url);
-            // Не подменяем HTML пакетами RSC. При пропаже сети можно
-            // открыть книгу, даже если новая сборка загрузилась частично.
-            if ((!cachedResponse && !songShells.includes(url.pathname)) || (!self.navigator.onLine && url.pathname === "/" &&
-                !url.searchParams.has("full"))) {
-              const reader = await readerResponse().catch(() => null);
-              if (reader) return reader;
-            }
-            return cachedResponse ?? null;
-          },
         }],
       }),
     },
@@ -189,7 +184,7 @@ const serwist = new Serwist({
         if (!isRsc) return false;
         const path = new URL(request.url).pathname;
         return (
-          path === "/" || songShells.includes(path) ||
+          path === "/" ||
           /^\/(playlist|song|stack|stackView|songRead)(\/[^/]+)?$/.test(path)
         );
       },
@@ -225,16 +220,6 @@ serwist.setCatchHandler(async ({ request }) => {
     request.mode === "navigate" || request.destination === "document";
   if (!isPage) return Response.error();
 
-  const url = new URL(request.url);
-  if (url.origin === self.location.origin && songShells.includes(url.pathname)) {
-    const reader = await readerResponse().catch(() => null);
-    if (reader) return reader;
-  }
-  if (url.origin === self.location.origin &&
-      /^\/(?:$|(?:playlist|song|songRead|stack|stackView)\/[^/]+$)/.test(url.pathname)) {
-    const reader = await readerResponse().catch(() => null);
-    if (reader) return reader;
-  }
   const offline = await caches.match("/offline.html", {
     ignoreSearch: true,
     ignoreVary: true,

@@ -6,7 +6,6 @@ import {
 } from "@/lib/cache-readiness";
 import { libraryStatus, serverStatus, subscribeLibrary } from "@/lib/library-cache";
 import { deviceStorage, type DeviceStorage } from "@/lib/device-storage";
-import { readerStatus } from "@/lib/score-vault";
 import styles from "./CacheReadiness.module.css";
 
 const RING_LENGTH = 2 * Math.PI * 20;
@@ -24,7 +23,6 @@ export function CacheReadiness() {
   const [error, setError] = useState(false);
   const [checkedCycle, setCheckedCycle] = useState(-1);
   const [storage, setStorage] = useState<DeviceStorage | null>(null);
-  const [book, setBook] = useState<Awaited<ReturnType<typeof readerStatus>> | null>(null);
   const checking = useRef(false);
   const repeat = useRef(false);
 
@@ -59,9 +57,6 @@ export function CacheReadiness() {
     void deviceStorage(navigator.storage).then(value => {
       if (!cancelled) setStorage(value);
     });
-    readerStatus().then(status => {
-      if (!cancelled) setBook(status);
-    }).catch(() => { if (!cancelled) setBook(null); });
     return () => { cancelled = true; };
   }, [open, sync.cycle]);
   const mode = readinessMode(readiness, sync, checkedCycle, error);
@@ -88,6 +83,8 @@ export function CacheReadiness() {
     : mode === "error" ? sync.result === "storage" ? "Не хватает места" : "Ошибка обновления"
     : mode === "check" ? "Проверяем данные…"
     : mode === "wait" ? "Ждём подключения"
+    : readiness?.accessOk === false ? "Проверьте вход"
+    : filesComplete ? "Не все страницы доступны"
     : "Сохранено не всё"
   );
   const counter = progress && `${progress.done} из ${progress.total} · осталось ${progress.remaining}`;
@@ -99,7 +96,7 @@ export function CacheReadiness() {
     : sync.result === "incomplete" ? "Часть библиотеки не удалось обновить. Повторим автоматически."
     : !known ? "Ждём подключения к сайту или плате. Каталог загрузится автоматически."
     : complete ? ""
-    : readiness?.readerOk === false ? "Проверьте доступ к автономной библиотеке перед отключением сети."
+    : readiness?.accessOk === false ? "PDF сохранены. Для открытия песен без сети нужно подтвердить вход."
     : readiness?.filesOk ? "Файлы нот на месте. Страницы обновятся автоматически."
     : "Часть нот ещё не сохранена. Догрузим их автоматически.";
   const showNumber = !!progress || (mode === "partial" && total > 0 && saved < total);
@@ -153,18 +150,6 @@ export function CacheReadiness() {
         <ModalContent>
           <ModalHeader className="font-header pb-1">Ноты на устройстве</ModalHeader>
           <ModalBody className="input-header gap-3 pb-5 text-sm">
-            {book?.installed && book.count > 0 && (book.authorized ? (
-              <div className="flex flex-col gap-2">
-              <a href="/offline-notes" className="rounded-2xl bg-[#7D5E42] px-4 py-3 text-center font-bold text-white">
-                Открыть автономную библиотеку · {book.count}
-              </a>
-              <p className="text-xs text-[#725339]">
-                Ноты доступны без сети до выхода из аккаунта.
-              </p>
-              </div>
-            ) : (
-              <p className="text-[#92520E]">Файлы сохранены. Для доступа к библиотеке подключитесь к сети и проверьте вход.</p>
-            ))}
             {storage && (
               <p className="text-xs text-[#725339]">
                 {storage === "persistent" ? "Устройство подтвердило постоянное хранение."

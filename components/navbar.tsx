@@ -28,7 +28,7 @@ import StackNameModal from "@/components/modalAddStack";
 import { QRModal } from "@/app/home/QRModal";
 import { useLocalServer } from "@/hooks/useLocalServer";
 
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { CamertonLogo } from "./camertonSvg";
 import { useState, useEffect } from "react";
 import React from "react";
@@ -72,8 +72,8 @@ function RaspberryIcon({ size = 16 }: { size?: number }) {
   );
 }
 
-export const NavbarNoteLib = () => {
-  const { data: session, status } = useSession();
+export const NavbarNoteLib = React.memo(function NavbarNoteLib({ inStack }: { inStack: boolean }) {
+  const { data: session } = useSession();
   const { isLocal } = useLocalServer();
   const [boardOffline, setBoardOffline] = useState(() =>
     typeof window !== "undefined" && sessionStorage.getItem("board-offline-v1") === "1"
@@ -88,7 +88,6 @@ export const NavbarNoteLib = () => {
   }, [isLocal]);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [stackName, setStackName] = useState("");
   const [isExitModalOpen, setIsExitModalOpen] = useState(false);
   const [isExitStackModalOpen, setIsExitStackModalOpen] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
@@ -96,16 +95,10 @@ export const NavbarNoteLib = () => {
   const { isOpen: isModalAddScoreOpen, onOpen: onOpenModalAddScore, onOpenChange: onOpenChangeModalAddScore } = useDisclosure();
 
   const router = useRouter();
-  const pathname = usePathname();
+
 
   const handleOpenStack = () => {
     setIsModalOpen(true);
-  };
-
-  const handleConfirmStack = () => {
-    if (stackName.trim() === "") return;
-    setIsModalOpen(false);
-    router.push("/stack");
   };
 
   const handleExit = () => {
@@ -119,10 +112,10 @@ export const NavbarNoteLib = () => {
     signOut({ callbackUrl: "/authPage" });
   };
 
-  const showStackButtons = session?.user?.role === "регент";
+  const showStackButtons = (session?.user as {role?: string} | undefined)?.role === "регент";
 
   const handleLogoClick = () => {
-    if (pathname.startsWith("/stack")) {
+    if (inStack) {
       setIsExitStackModalOpen(true);
     } else {
       router.push("/");
@@ -190,8 +183,7 @@ return (
             </Button>
             )}
             {showStackButtons &&
-              !pathname.startsWith("/stack") &&
-              !pathname.startsWith("/stackView") && (
+              !inStack && (
                 <Button
                   onPress={handleOpenStack}
                   radius="full"
@@ -245,7 +237,7 @@ return (
                 </svg>
               </Button>
               </PopoverTrigger>
-            <PopoverContent classNames={{ base: "bg-white/40 backdrop-blur-2xl border border-white/50 rounded-2xl shadow-[0_8px_32px_rgba(0,0,0,0.18)] p-0" }}>
+            <PopoverContent className="bg-white/40 backdrop-blur-2xl border border-white/50 rounded-2xl shadow-[0_8px_32px_rgba(0,0,0,0.18)] p-0">
               <div className="flex flex-col gap-3 pt-2 pb-2 min-w-[180px]">
                 {/* Кнопка Add Score */}
                 {showStackButtons && (
@@ -264,8 +256,7 @@ return (
 
                 {/* Кнопка Stack */}
                 {showStackButtons &&
-                  !pathname.startsWith("/stack") &&
-                  !pathname.startsWith("/stackView") && (
+                  !inStack && (
                     <Button
                       onPress={() => {
                         handleOpenStack();
@@ -312,9 +303,6 @@ return (
       <StackNameModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        stackName={stackName}
-        setStackName={setStackName}
-        onConfirm={handleConfirmStack}
       />
       <Modal
         isOpen={isExitModalOpen}
@@ -399,4 +387,4 @@ return (
       </Modal>
     </>
   );
-};
+});

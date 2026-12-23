@@ -1,6 +1,6 @@
 "use client";
 
-import { activeBook, readerStatus } from "./score-vault";
+import { activeBook, offlineAccess } from "./score-vault";
 import { getCategories } from "./categories-store";
 import {
   sharedSongPages, songPagesReady, assetReady, assetVersion, pageReady, itemReady, engineReady, homeReady, categoryVersion,
@@ -21,7 +21,7 @@ export interface ReadinessItem {
 export interface Readiness {
   known: boolean;
   fresh: boolean;
-  readerOk?: boolean;
+  accessOk?: boolean;
   stacks: ReadinessItem[];
   songs: ReadinessItem[];
   categories: ReadinessItem[];
@@ -73,12 +73,10 @@ export async function checkReadiness(): Promise<Readiness> {
   const engineOk = await engineReady();
   const homeOk = await homeReady();
   const items = [...songs, ...stacks, ...categories];
-  let readerOk = true;
-  if (process.env.NEXT_PUBLIC_READER_SHA && data.songs.length && typeof indexedDB !== "undefined") {
-    const saved = await readerStatus().catch(() => null);
-    readerOk = !!saved?.installed && saved.authorized && saved.count === data.songs.length;
-  }
-  return { known: data.known, readerOk, fresh: recentlySynced(), stacks, songs, categories, engineOk, homeOk,
+  const accessOk = !shared || !data.songs.length || (
+    !localStorage.getItem("notes-signed-out") && await offlineAccess().catch(() => false)
+  );
+  return { known: data.known, accessOk, fresh: recentlySynced(), stacks, songs, categories, engineOk, homeOk,
     filesOk: data.known && songs.every(s => s.file === "ok"),
     pdfReady: readyFiles.size, pdfTotal: files.size,
     ready: items.filter(i => i.state === "ok").length + Number(engineOk) + Number(homeOk),
@@ -96,7 +94,7 @@ export function readinessPercent(r: Readiness | null, sync?: LibraryStatus): num
 }
 
 export function offlineReady(r: Readiness | null) {
-  return !!r?.known && r.readerOk !== false && r.filesOk && r.ready === r.total;
+  return !!r?.known && r.accessOk !== false && r.filesOk && r.ready === r.total;
 }
 
 // Режим кольца зависит от работы очереди. Наличие 100% PDF само по себе

@@ -27,6 +27,12 @@ export const PdfPageCard = ({
   skeletonClassName,
 }: PdfPageCardProps) => {
   const [isLoading, setIsLoading] = useState(true);
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  useEffect(() => {
+    if (!isLoading) { setShowSkeleton(false); return; }
+    const timer = setTimeout(() => setShowSkeleton(true), 220);
+    return () => clearTimeout(timer);
+  }, [isLoading, fileUrl, pageNum]);
 
   useEffect(() => {
     setIsLoading(true);
@@ -39,7 +45,7 @@ export const PdfPageCard = ({
         cardClassName,
       )}
     >
-      {isLoading && (
+      {isLoading && showSkeleton && (
         <Skeleton
           className={clsx(
             "absolute inset-0 z-10 rounded-xl",

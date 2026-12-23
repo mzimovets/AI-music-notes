@@ -1,6 +1,6 @@
 "use client";
 
-import { Card, Image } from "@heroui/react";
+import { Card } from "@heroui/react";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -58,13 +58,11 @@ const CategoryTile = ({ category, isEditing, onOpen }: CategoryTileProps) => {
         isPressable
         className="relative w-full aspect-square rounded-xl shadow-md hover:shadow-lg transition-shadow"
       >
-        <Image
-          alt="Album cover"
+        {category.image && <img
+          alt=""
           className="object-cover w-full h-full"
-          shadow="md"
           src={category.image}
-          width="100%"
-        />
+        />}
         {isEditing && (
           <span className="main-font absolute inset-0 z-10 flex items-center justify-center bg-black/35 text-white text-sm rounded-xl">
             Изменить
@@ -111,7 +109,7 @@ export default function Albums({ isEditing = false, songsByCategory = {} }: Albu
       setEditing(category);
       return;
     }
-    router.push(`/playlist/${category.key}`);
+    router.push(`/playlist/${category.key}`, { scroll: false });
   };
 
   const handleSave = async (item: SongCategory) => {

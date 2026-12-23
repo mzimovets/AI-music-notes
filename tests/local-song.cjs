@@ -29,14 +29,16 @@ test("При быстрой смене песни запоздавший отв�
   const doc=key=>({_id:key,name:key,file:{filename:key+".pdf"}});
   const slow=new Promise(resolve=>{finish=resolve});
   const shell=compile("lib/song-shell.ts",{});
+  const router={replace:url=>redirects.push(url)};
   const {LocalSong}=compile("app/song-local/LocalSong.tsx",{
-    "next/navigation":{useSearchParams:()=>new URLSearchParams({id})},
+    "next/navigation":{useRouter:()=>router,useSearchParams:()=>new URLSearchParams({id})},
     "../song/[id]/SongContextProvider":{SongContextProvider:({songResponse})=>songResponse.doc.name},
     "@/lib/score-vault":{localSong:key=>key==="first"?slow:key==="missing"?null:doc(key)},
     "@/lib/song-shell":shell,
   });
   const render=async reading=>React.act(async()=>root.render(React.createElement(LocalSong,{reading})));
   await render(false);
+  assert.equal(document.querySelector("main").textContent,"");
   id="second";await render(false);
   assert.equal(document.querySelector("main").textContent,"second");
   await React.act(async()=>finish(doc("first")));

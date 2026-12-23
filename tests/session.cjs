@@ -4,7 +4,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { indexedDB } = require("fake-indexeddb");
-const { parseHTML } = require("linkedom");
 const ts = require("typescript");
 const { encode, decode } = require("next-auth/jwt");
 const { AuthHandler } = require("../node_modules/next-auth/core/index.js");
@@ -70,15 +69,6 @@ test("Режим хранения подтверждается на устрой
   assert.equal(await deviceStorage({persisted:async()=>{throw Error()}}),"unknown");
 });
 
-async function reader() {
-  const html=fs.readFileSync(path.join(root,"config/reader.html"),"utf8");
-  const {document}=parseHTML(html);
-  const script=document.querySelector("script").textContent;
-  const AsyncFunction=(async()=>{}).constructor;
-  await new AsyncFunction("document","indexedDB","location","localStorage","addEventListener","setInterval",script)(
-    document,indexedDB,global.location,{getItem:()=>null},()=>{},()=>{});
-  return document;
-}
 test("Открытие без сети через пять лет, смена роли, выход и отказ сервера",async t=>{
   t.mock.timers.enable({apis:["Date"],now:Date.now()});
   const session=role=>Response.json({user:{name:"Хор",role},expires:new Date(Date.now()+day).toISOString()});
@@ -86,26 +76,22 @@ test("Открытие без сети через пять лет, смена р
   const hash=await vault.digestScore(pdf);
   const url="/uploads/test.pdf";
   await vault.saveScore(url,hash,pdf);
-  await vault.publishBook({categories:[],songs:[{id:"s",name:"Кант",path:url,author:"",category:"Хор"}],
+  await vault.publishBook({categories:[],songs:[{id:"s",name:"Кант",doc:{_id:"s",name:"Кант",file:{filename:"test.pdf"}},path:url,author:"",category:"Хор"}],
     stacks:[{id:"d",name:"Черновик",published:false,entries:[]}]},new Map([[url,hash]]));
   await vault.rememberReaderSession(session("регент"));
   t.mock.timers.tick(5*year);
   await vault.rememberReaderSession(Response.json({}));
   await vault.rememberReaderSession(new Response(null,{status:503}));
-  const saved=await reader();
-  assert.match(saved.getElementById("lists").textContent,/Кант/);
-  assert.match(saved.getElementById("lists").textContent,/Черновик/);
+  assert.equal((await vault.localSong("s")).name,"Кант");
   await vault.rememberReaderSession(session("певчий"));
-  const singer=await reader();
-  assert.doesNotMatch(singer.getElementById("lists").textContent,/Черновик/);
-  assert.match(singer.getElementById("lists").textContent,/Кант/);
+  assert.equal((await vault.localSong("s")).name,"Кант");
   await vault.revokeReader();
-  assert.equal((await vault.readerStatus()).authorized,false);
-  assert.equal((await reader()).querySelectorAll(".row").length,0);
+  assert.equal(await vault.offlineAccess(),false);
+  assert.equal(await vault.localSong("s"),null);
   assert.deepEqual(await vault.readScore(url),pdf);
   for (const status of [401,403]) {
     await vault.rememberReaderSession(session("певчий"));
     await vault.rememberReaderSession(new Response(null,{status}));
-    assert.equal((await vault.readerStatus()).authorized,false);
+    assert.equal(await vault.offlineAccess(),false);
   }
 });

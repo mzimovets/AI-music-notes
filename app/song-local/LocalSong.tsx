@@ -1,5 +1,5 @@
 "use client";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { SongContextProvider } from "../song/[id]/SongContextProvider";
 import { localSong } from "@/lib/score-vault";
@@ -9,6 +9,7 @@ import type { ServerSong } from "@/lib/types";
 // Обе страницы не содержат записей при сборке. Идентификатор берётся из
 // текущего адреса, документ — из последнего успешно записанного каталога.
 export function LocalSong({ children, reading = false }: { children: ReactNode; reading?: boolean }) {
+  const router = useRouter();
   const id = useSearchParams().get("id") || "";
   const [doc, setDoc] = useState<ServerSong | null>(null);
   const [error, setError] = useState(false);
@@ -26,12 +27,12 @@ export function LocalSong({ children, reading = false }: { children: ReactNode; 
       if (localStorage.getItem("notes-signed-out")) { setError(true); return; }
       if (!song) {
         // Первый запуск, переход по внешней ссылке или незаконченная миграция.
-        window.location.replace(fallback!);
+        router.replace(fallback!);
         return;
       }
       setDoc(song);
     }
-    const refresh = () => { void read().catch(() => { if (!cancelled) window.location.replace(fallback); }); };
+    const refresh = () => { void read().catch(() => { if (!cancelled) router.replace(fallback); }); };
     refresh();
     // Не сбрасываем открытую партитуру во время исполнения. Карточку
     // перечитываем после сохранения правок регентом.
@@ -40,8 +41,8 @@ export function LocalSong({ children, reading = false }: { children: ReactNode; 
       cancelled = true;
       window.removeEventListener("sw-recache-done", refresh);
     };
-  }, [id, reading]);
+  }, [id, reading, router]);
   if (error) return <a href="/">Вернуться в библиотеку</a>;
-  if (!doc || doc._id !== id) return <p role="status">Открываем ноты…</p>;
+  if (!doc || doc._id !== id) return null;
   return <SongContextProvider key={id + "/" + doc.file?.filename} songResponse={{ status: "ok", doc }}>{children}</SongContextProvider>;
 }

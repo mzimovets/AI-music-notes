@@ -1,4 +1,3 @@
-import { categorySongs } from "@/components/constants";
 import { getBackendBaseUrl } from "./client-url";
 
 export interface SongCategory {
@@ -15,18 +14,23 @@ const readCache = (): SongCategory[] | null => {
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+    return Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
 };
 
 // Снимок должен быть стабильной ссылкой — useSyncExternalStore сравнивает по ===
-let current: SongCategory[] = readCache() ?? categorySongs;
+// Сервер не знает обложек конкретного хора. При гидратации используем
+// только последний сохранённый каталог, без стартовых иллюстраций.
+const empty: SongCategory[] = [];
+let current: SongCategory[] = readCache() ?? empty;
 
 const listeners = new Set<() => void>();
 
 const publish = (items: SongCategory[]) => {
+  if (items.length === current.length && items.every((c, i) =>
+    c.key === current[i].key && c.image === current[i].image && c.name === current[i].name)) return;
   current = items;
   if (typeof window !== "undefined") {
     try {
@@ -44,7 +48,7 @@ export const subscribeToCategories = (listener: () => void) => {
 /** Синхронное чтение — для мест, где нельзя вызвать хук. */
 export const getCategories = () => current;
 
-export const getServerCategories = () => categorySongs;
+export const getServerCategories = () => empty;
 
 export const fetchCategories = async () => {
   try {

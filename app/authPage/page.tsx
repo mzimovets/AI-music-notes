@@ -14,16 +14,9 @@ import { EyeFilledIcon } from "./components/EyeFilledIcon";
 import { EyeSlashFilledIcon } from "./components/EyeSlashFilledIcon";
 import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
-import { readerStatus } from "@/lib/score-vault";
 import { Pattern } from "@/components/pattern";
 
 export default function Page() {
-  const [offline, setOffline] = useState(false);
-  useEffect(() => {
-    readerStatus().then(s => {
-      if (s.installed && s.authorized && s.count && !localStorage.getItem("notes-signed-out")) setOffline(true);
-    }).catch(() => {});
-  }, []);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -282,11 +275,6 @@ export default function Page() {
           >
             {isLoading ? "" : "Войти"}
           </Button>
-          {offline && (
-            <a className="input-header mt-3 text-[#7D5E42] underline" href="/offline-notes">
-              Открыть сохранённые ноты без сети
-            </a>
-          )}
         </Form>
         <div className="absolute bottom-3 right-2 z-0 pointer-events-none">
           <Pattern width={124} height={120} className="scale-y-[-1] scale-x-[-1] opacity-80" />

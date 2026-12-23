@@ -5,7 +5,7 @@ import { Pagination } from "@heroui/react";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ServerSong } from "@/lib/types";
 import { usePlaylistContext } from "../PlaylistContextProvider";
 import { SongActions, useSongActions } from "./useTableCell";
@@ -74,7 +74,7 @@ export const SongsTable = () => {
   const [limit, setLimit] = useState(BATCH);
 
   // Размер считаем от начала документа, чтобы прокрутка списка не меняла пагинацию.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
     const measure = () => {

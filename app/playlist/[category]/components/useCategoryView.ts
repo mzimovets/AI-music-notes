@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 
 export type CategoryView = "pages" | "list";
@@ -18,7 +18,7 @@ export function useCategoryView() {
   const [preference, setPreference] = useState<{ key: string | null; mode: CategoryView }>();
   const [small, setSmall] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const media = window.matchMedia("(max-width: 767px)");
     const resize = () => setSmall(media.matches);
     resize();
@@ -26,7 +26,7 @@ export function useCategoryView() {
     return () => media.removeEventListener("change", resize);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (status === "loading") return;
     function load() {
       try {

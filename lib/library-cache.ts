@@ -2,7 +2,7 @@
 
 import { songShells } from "./song-shell";
 import { reconcileBook } from "./offline-book";
-import { ensureReader, hasScore, readScore, removeScore, saveScore, digestScore as sha256 } from "./score-vault";
+import { rememberReaderSession, hasScore, readScore, removeScore, saveScore, digestScore as sha256 } from "./score-vault";
 import { getBackendBaseUrl, getUploadPath } from "./client-url";
 import { fetchCategories, getCategories, type SongCategory } from "./categories-store";
 import { forgetPdf } from "./pdf-doc-cache";
@@ -219,7 +219,7 @@ export async function pageReady(url: string, version?: string) {
   return true;
 }
 export const sharedSongPages = () =>
-  !!process.env.NEXT_PUBLIC_READER_SHA && typeof indexedDB !== "undefined";
+  typeof indexedDB !== "undefined";
 
 export async function songPagesReady() {
   return (await Promise.all(songShells.map(url => pageReady(url, BUILD)))).every(Boolean);
@@ -400,7 +400,13 @@ async function sync() {
     stacks.accepted.length !== stacks.items.length;
   // После первой установки запрос сессии часто проходит до активации SW.
   // Обновление выполняется обычным маршрутом NextAuth с его сроком действия.
-  const sessionRefresh = fetch("/api/auth/session", { cache: "no-store", signal: AbortSignal.timeout(8000) }).catch(() => null);
+  // Записываем подтверждение и из окна. При обновлении страницы её
+  // запрос ещё может проходить через предыдущую версию service worker.
+  const sessionRefresh = fetch("/api/auth/session", {
+    cache: "no-store", signal: AbortSignal.timeout(8000),
+  }).then(async response => {
+    if (sharedSongPages()) await rememberReaderSession(response);
+  }).catch(() => null);
   const liveSongs = new Set(songs.accepted.map(r => r._id));
   const liveStacks = new Set(stacks.accepted.map(r => r._id));
   const jobs: (() => Promise<void>)[] = [];
@@ -547,15 +553,13 @@ async function sync() {
   }
   const bookPaths = new Set<string>();
   let protectOldFiles = false;
-  const readerHash = process.env.NEXT_PUBLIC_READER_SHA;
   const filesCount = new Set(songs.items.map(s => s.filename).filter(Boolean)).size;
   if (downloads.length) {
     publish({ phase: "downloading", done: 0, total: downloads.length, present, files: filesCount });
     await batched(downloads, execute);
     publish({ phase: "checking", changed: true });
   }
-  if (readerHash && typeof indexedDB !== "undefined") {
-    await execute(() => ensureReader(readerHash));
+  if (sharedSongPages()) {
     protectOldFiles = true;
     await execute(async () => {
       const book = await reconcileBook(songs.accepted, stacks.accepted, categories,

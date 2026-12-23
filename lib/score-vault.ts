@@ -139,68 +139,32 @@ export async function publishBook(book: Book, hashes: Map<string, string>) {
   });
 }
 
-export async function readerResponse() {
-  const body = await transaction("readonly", tx => {
-    const reader = tx.objectStore(files).get("reader");
-    const catalog = tx.objectStore(files).getKey("catalog");
-    return () => catalog.result && reader.result;
-  });
-  return body ? new Response(body, {headers: {
-    "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-    "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; font-src blob: data:; connect-src 'self' blob:; img-src blob: data:; base-uri 'none'; frame-ancestors 'none'",
-  }}) : null;
-}
-
-export async function ensureReader(expected: string) {
-  const present = await transaction("readonly", tx => {
-    const rev = tx.objectStore(revisions).get("reader");
-    const body = tx.objectStore(files).getKey("reader");
-    return () => rev.result === expected && !!body.result;
-  });
-  if (present) return;
-  const response = await fetch("/api/notes-reader", {
-    cache: "no-store", headers: { "X-Notes-Refresh": "1" },
-    redirect: "error", signal: AbortSignal.timeout(30000),
-  });
-  const bytes = await response.arrayBuffer();
-  if (!response.ok || await digestScore(bytes) !== expected)
-    throw Error("Автономный просмотрщик не обновлён");
-  await transaction("readwrite", tx => {
-    tx.objectStore(files).put(bytes, "reader");
-    tx.objectStore(revisions).put(expected, "reader");
-    return () => undefined;
-  });
-}
-
 // Локальное право чтения выдаётся после успешного входа. JWT и пароль
 // не копируются. Утрата cookie ({}) не равна явному выходу или отзыву.
 // Для старых записей игнорируем until, поэтому повторная загрузка не нужна.
 export async function rememberReaderSession(response: Response) {
   if (!response.ok && ![401, 403].includes(response.status)) return;
   const session = response.ok ? await response.json() : null;
-  if (response.ok && !session?.user?.name) return;
+  const name = session?.user?.name || session?.user?.username;
+  if (response.ok && (typeof name !== "string" || !name.trim())) return;
+  if (response.ok && typeof window !== "undefined" && localStorage.getItem("notes-signed-out")) return;
   await transaction("readwrite", tx => {
     const store = tx.objectStore(files);
-    if (session?.user?.name) {
-      store.put({ name: session.user.name, role: session.user.role }, "access");
+    if (name) {
+      store.put({ name, role: session.user.role }, "access");
+      // Удаляем только код прежнего отдельного просмотрщика.
+      store.delete("reader");
+      tx.objectStore(revisions).delete("reader");
     } else store.delete("access");
     return () => undefined;
   });
 }
 
-export async function readerStatus() {
-  const status = await transaction("readonly", tx => {
-    const store = tx.objectStore(files);
-    const viewer = store.getKey("reader");
-    const book = store.get("catalog");
-    const access = store.get("access");
-    return () => ({
-      installed: !!viewer.result && !!book.result,
-      count: Number(book.result?.songs?.length || 0),
-      authorized: !!access.result?.name,
-    });
+export async function offlineAccess() {
+  return transaction("readonly", tx => {
+    const access = tx.objectStore(files).get("access");
+    return () => !!access.result?.name;
   });
-  return status;
 }
 
 export async function revokeReader() {

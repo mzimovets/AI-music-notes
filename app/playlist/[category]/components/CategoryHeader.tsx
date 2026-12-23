@@ -51,13 +51,13 @@ export const CategoryHeader = () => {
         <div className="relative">
           <NavBackButton />
           <div className="w-[200px] aspect-square rounded-xl overflow-hidden shadow-md">
-            <img
+            {categoryObj?.image && <img
               alt="album cover"
               className="object-cover w-full h-full"
-              src={categoryObj?.image ?? ""}
+              src={categoryObj.image}
               width={200}
               height={200}
-            />
+            />}
           </div>
         </div>
       </div>

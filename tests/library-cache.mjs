@@ -640,7 +640,7 @@ test("Обновление на 166 песнях сохраняет PDF, обл�
 test("Общие страницы на 166 песнях. Обрыв при миграции, повтор, обновление и переименование",async t=>{
   const e=fixture();
   const baseFetch=globalThis.fetch;
-  const keys=["NEXT_PUBLIC_READER_SHA","NEXT_PUBLIC_BUILD_ID","NEXT_PUBLIC_OFFLINE_ASSETS"];
+  const keys=["NEXT_PUBLIC_BUILD_ID","NEXT_PUBLIC_OFFLINE_ASSETS"];
   const before=keys.map(k=>process.env[k]);
   const ids=["../lib/library-cache.ts","../lib/cache-readiness.ts"].map(k=>require.resolve(k));
   const originals=ids.map(k=>require.cache[k]);
@@ -653,6 +653,7 @@ test("Общие страницы на 166 песнях. Обрыв при ми�
   const categories=Array.from({length:10},(_,i)=>({key:i?"c"+i:"other",name:"Раздел "+i,image:"/songs/"+i+".jpg"}));
   globalThis.fetch=async (url,opts)=>{
     if(requestPath(url)==="/categories")return Response.json({status:"ok",items:categories});
+    if(requestPath(url)==="/api/auth/session")return Response.json({user:{username:"Хор",role:"певчий"}});
     return baseFetch(url,opts);
   };
   e.songs=Array.from({length:166},(_,i)=>song("n"+i));
@@ -665,8 +666,6 @@ test("Общие страницы на 166 песнях. Обрыв при ми�
   const versions=Object.fromEntries(e.requests.filter(p=>p.startsWith("/api/pdf")||p.startsWith("/songs/")).map(p=>[p,digest("test "+p)]));
   globalThis.indexedDB=require("fake-indexeddb").indexedDB;
   const vault=require("../lib/score-vault.ts");
-  await vault.rememberReaderSession(Response.json({user:{name:"Хор",role:"певчий"}}));
-  process.env.NEXT_PUBLIC_READER_SHA=digest("test /api/notes-reader");
   process.env.NEXT_PUBLIC_OFFLINE_ASSETS=JSON.stringify(versions);
   function upgrade(build) {
     process.env.NEXT_PUBLIC_BUILD_ID=build;
@@ -728,4 +727,12 @@ test("Общие страницы на 166 песнях. Обрыв при ми�
   assert.equal(await vault.readScore("/uploads/n2.pdf"),null);
   await vault.revokeReader();
   assert.equal(await vault.localSong("n1"),null);
+  const locked=await nextReady.checkReadiness();
+  assert.equal(locked.pdfReady,166);
+  assert.equal(locked.accessOk,false);
+  e.requests.length=0;
+  assert(await third.syncLibrary());
+  assert.equal((await vault.localSong("n1")).name,"n1");
+  assert.deepEqual(downloads(e),[]);
+  assert(!e.requests.includes("/api/notes-reader"));
 });

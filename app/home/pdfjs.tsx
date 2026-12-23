@@ -110,6 +110,11 @@ export default function Pdfjs({ fileUrl, pageNum, setPdfDoc, onLoadStart, onLoad
        * не потеряется, просто применится на три четверти секунды позже.
        * Увеличение неопасно показать сразу: мелким от него ничего не станет
        */
+      if (!applied) {
+        applied = w;
+        setContainerWidth(w);
+        return;
+      }
       const delay = w < applied ? 900 : 120;
       settleTimer = window.setTimeout(() => {
         applied = w;

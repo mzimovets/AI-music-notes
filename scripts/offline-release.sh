@@ -3,7 +3,13 @@ set -euo pipefail
 umask 077
 cd /home/AI-music-notes
 base=aec41fb648e46a8f36006765b8167440e8949778
-state=/home/.music-offline-backup
+original=/home/.music-offline-backup
+state=$original
+# Второй выпуск не заменяет первую резервную копию.
+if [ -f "$original/target" ] && { [ "$1" != rollback ] || [ -f "$original.patch/target" ]; }; then
+  base=$(cat "$original/target")
+  state=$original.patch
+fi
 exec 9>/home/.music-release.lock
 flock -n 9 || exit 1
 front=ai-music-front
@@ -59,8 +65,12 @@ git diff --quiet HEAD -- app components config lib next.config.mjs package.json 
 test -s .next/BUILD_ID && test -s public/sw.js && test -d node_modules || exit 1
 test "$(cat "$stage/new/.next/BUILD_ID")" = "$3"
 echo "$4  $stage/new/sw.js" | sha256sum -c -
+items=(.next public/sw.js)
+if ! git diff --quiet "$base" "$target" -- package.json package-lock.json; then
 git archive "$target" package.json package-lock.json | tar -x -C "$stage/new"
 (cd "$stage/new" && npm ci --include=dev --ignore-scripts --no-audit --no-fund && node -e "require('next');require('fs').accessSync('node_modules/pdfjs-dist/legacy/build/pdf.min.mjs')") || exit 1
+items+=(node_modules)
+fi
 pm2 describe "$front" >/dev/null
 mkdir -p "$state"/{old,failed}/public
 git symbolic-ref --short -q HEAD > "$state/branch" || echo "$base" > "$state/branch"
@@ -72,7 +82,7 @@ if ! git diff --quiet -- package-lock.json; then
 fi
 pm2 stop "$front" >/dev/null
 git checkout --detach "$target"
-for item in .next node_modules public/sw.js; do
+for item in "${items[@]}"; do
   mv "$item" "$state/old/$item"
   mv "$stage/new/${item#public/}" "$item"
 done
