@@ -20,13 +20,12 @@ import {
   pushSongToRemote,
   pushFileToRemote,
   pushStackToRemote,
-  flushOutbox,
+  flushOutbox, hasQueuedChanges, INTERNET_URL,
 } from "./push-remote.js";
 import { recordClockOffset } from "./clock-offset.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const INTERNET_URL = process.env.SYNC_MASTER_URL; // https://songs.nevsky-sobor.ru
 const SYNC_API_KEY = process.env.SYNC_API_KEY;
 const SYNC_INTERVAL_MS = 5 * 60 * 1000; // 5 минут
 const STATE_FILE = path.join(__dirname, "sync-state.json");
@@ -147,7 +146,7 @@ function saveMetric(doc) {
 // Запускается раз в сутки — закрывает случаи hard-delete на мастере
 // и записей, созданных напрямую на локальном сервере.
 export async function fullReconciliation() {
-  if (!INTERNET_URL || !SYNC_API_KEY) return;
+  if (!INTERNET_URL || !SYNC_API_KEY || !getLastSyncTimestamp() || running) return;
 
   console.log("[sync/reconcile] Запуск полной сверки с мастером...");
 
@@ -255,10 +254,7 @@ async function pullChanges() {
     return;
   }
 
-  // Сначала отправляем накопившиеся изменения (если были без интернета)
-  await flushOutbox();
-
-  const since = getLastSyncTimestamp();
+  const since = hasQueuedChanges() ? 0 : getLastSyncTimestamp();
   console.log(
     `[sync] Старт синхронизации (since: ${new Date(since).toISOString()})`,
   );
@@ -272,7 +268,7 @@ async function pullChanges() {
   try {
     const res = await fetch(`${INTERNET_URL}/api/sync/export?since=${since}`, {
       headers: { Authorization: `Bearer ${SYNC_API_KEY}` },
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(120_000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const responseText = await res.text();
@@ -292,6 +288,14 @@ async function pullChanges() {
     deletedStackIds = [],
   } = data;
 
+  if (!Number.isFinite(timestamp) || !Array.isArray(data.songs) || !Array.isArray(data.stacks)
+      || !Array.isArray(data.deleted)) {
+    console.warn("[sync] Неполный ответ мастера, очередь сохранена");
+    return false;
+  }
+  // Перед отправкой старой очереди учитываем версии, уже имеющиеся на сайте.
+  await flushOutbox(new Map([...songs, ...stacks, ...data.deleted].map(d => [d._id, d])));
+
   // ----- Метрика №2: Sync Lag -----
   // lag = время между updatedAt записи на мастере и моментом получения её репликой
   const receiveTs = Date.now();
@@ -307,7 +311,7 @@ async function pullChanges() {
   const changeUpdated = [];
   const changeDeleted = [];
 
-  let complete = true;
+  let complete = !hasQueuedChanges();
   // Upsert songs — determine added vs updated
   for (const song of songs) {
     const existing = await dbFindOne({ _id: song._id });

@@ -7,11 +7,12 @@ import path from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import { correctedNow } from "./clock-offset.js";
-dotenv.config({ path: ".env.local" });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const INTERNET_URL = process.env.SYNC_MASTER_URL;
+// systemd может передать комментарий из EnvironmentFile как часть URL.
+dotenv.config({ path: path.join(__dirname, ".env.local"), override: true });
+export const INTERNET_URL = process.env.SYNC_MASTER_URL?.split(/\s+#/, 1)[0].trim().replace(/\/+$/, "");
 const SYNC_API_KEY = process.env.SYNC_API_KEY;
 const OUTBOX_FILE = path.join(__dirname, "push-outbox.json");
 const HISTORY_FILE = path.join(__dirname, "sync-history.json");
@@ -128,20 +129,31 @@ function addToOutbox(doc) {
   console.log(`[sync/outbox] Сохранено в очередь: ${doc._id} (${doc.docType})`);
 }
 
-function removeFromOutbox(id) {
-  saveOutbox(loadOutbox().filter((e) => e._id !== id));
+export function hasQueuedChanges() { return loadOutbox().length > 0; }
+
+function removeFromOutbox(doc) {
+  // За время загрузки тот же документ мог измениться повторно.
+  saveOutbox(loadOutbox().filter(e => e._id !== doc._id ||
+    (e.updatedAt || e.deletedAt || 0) > (doc.updatedAt || doc.deletedAt || 0)));
 }
 
-export async function flushOutbox() {
+export async function flushOutbox(master = new Map()) {
   const entries = loadOutbox();
   if (!entries.length) return;
 
   console.log(`[sync/outbox] Отправляю ${entries.length} отложенных изменений на мастер...`);
   for (const doc of entries) {
+    const remote = master.get(doc._id);
+    // Архивируем вытесненные изменения, не подменяем ими данные сайта.
+    if (remote && (remote.deletedAt || (remote.updatedAt || 0) >= (doc.deletedAt || doc.updatedAt || 0))) {
+      fs.appendFileSync(OUTBOX_FILE + ".superseded", JSON.stringify(doc) + "\n", {mode:0o600});
+      removeFromOutbox(doc);
+      continue;
+    }
     try {
       if (doc.docType === "song") await pushSongToRemote(doc);
       else if (doc.docType === "stack") await pushStackToRemote(doc);
-      removeFromOutbox(doc._id);
+      removeFromOutbox(doc);
       console.log(`[sync/outbox] Отправлено: ${doc._id}`);
     } catch (e) {
       console.warn(`[sync/outbox] Не удалось отправить ${doc._id}:`, e.message);
@@ -154,11 +166,11 @@ export async function flushOutbox() {
  * Если нет интернета — сохраняет в outbox, отправит при следующей синхронизации (≤5 мин).
  */
 export async function pushLocalChangeToRemote(doc) {
-  if (!INTERNET_URL || !SYNC_API_KEY) return;
+  if (!INTERNET_URL || !SYNC_API_KEY || !["song","stack"].includes(doc.docType)) return;
   try {
     if (doc.docType === "song") await pushSongToRemote(doc);
     else if (doc.docType === "stack") await pushStackToRemote(doc);
-    removeFromOutbox(doc._id);
+    removeFromOutbox(doc);
     logPushToHistory(doc);
   } catch (e) {
     console.warn("[sync/push] Нет связи с мастером, добавляю в очередь:", e.message);

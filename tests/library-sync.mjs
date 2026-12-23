@@ -61,6 +61,9 @@ test("Сайт и плата синхронизируют файлы в обе �
   t.after(() => listener.close());
   process.env.SYNC_MASTER_URL = "http://127.0.0.1:" + listener.address().port;
   process.env.SYNC_API_KEY = randomUUID();
+  const origin = process.env.SYNC_MASTER_URL;
+  fs.writeFileSync(path.join(root,"pi/.env.local"),"SYNC_MASTER_URL="+origin+" #https://sync.invalid\n");
+  process.env.SYNC_MASTER_URL = origin+" #https://sync.invalid";
   const {syncFromInternet,fullReconciliation} = await load("pi/sync-client.js");
   const {pushSongToRemote, pushStackToRemote} = await load("pi/push-remote.js");
   const song = {_id:"a", name:"A", docType:"song", file:{filename:"a.pdf"}, updatedAt:Date.now()};
@@ -70,8 +73,17 @@ test("Сайт и плата синхронизируют файлы в обе �
   fs.writeFileSync(path.join(root,"web/uploads/cover.jpg"),"cover bytes");
   await save(song);
   await save(stack);
+  const queue = path.join(root,"pi/push-outbox.json");
+  fs.writeFileSync(queue,JSON.stringify([{...song,updatedAt:1,name:"старое"},{...stack,updatedAt:1}]));
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url,...args) => String(url).includes("/api/sync/export")
+    ? new Response("",{status:503}) : originalFetch(url,...args);
+  try { await syncFromInternet(); } finally { globalThis.fetch = originalFetch; }
+  assert.equal(JSON.parse(fs.readFileSync(queue)).length,2);
   await syncFromInternet();
   assert.equal(fs.readFileSync(piPdf,"utf8"), "%PDF-1.7 A");
+  assert.equal(JSON.parse(fs.readFileSync(queue)).length,0);
+  assert.equal(fs.readFileSync(queue+".superseded","utf8").trim().split("\n").length,2);
   assert.equal(fs.readFileSync(path.join(root,"pi/uploads/cover.jpg"),"utf8"),"cover bytes");
   await pushSongToRemote({...song,deletedAt:1,updatedAt:1});
   await pushStackToRemote({...stack,updatedAt:1,name:"старое"});
