@@ -174,12 +174,27 @@ export async function GET(req: NextRequest) {
       const [sha,date,...message] = line.split("|");
       return {sha,date,message:message.join("|")};
     });
-    const runningBuild = process.env.NEXT_PUBLIC_BUILD_ID;
+    const [ahead, behind] = (await git("rev-list","--left-right","--count",sha+"..."+remote))
+      .split(/\s+/).map(Number);
+    const info = {remote:recentCommits[0],localSha:sha.slice(0,7),recentCommits};
+    if (ahead && behind) {
+      return NextResponse.json({...progress,...info,hasUpdate:false,
+        error:"На плате и в GitHub есть разные изменения. Требуется сверка версий."});
+    }
     const installed = readFileSync(APP_DIR+"/.next/BUILD_ID","utf8").trim();
     const revision = APP_DIR+"/.next/MUSIC_COMMIT";
     const builtSha = existsSync(revision) ? readFileSync(revision,"utf8").trim() : "";
-    return NextResponse.json({...progress, hasUpdate:sha !== remote || builtSha !== sha || !!updateError || runningBuild !== installed,
-      remote:recentCommits[0],localSha:sha.slice(0,7),recentCommits});
+    // Серверная правка не требует пересборки Next. Сравниваем исходники интерфейса.
+    let rebuild = !installed || process.env.NEXT_PUBLIC_BUILD_ID !== installed || !builtSha;
+    if (!rebuild && builtSha !== sha) {
+      rebuild = !/^[0-9a-f]{40}$/.test(builtSha) || !!await git("diff","--name-only",builtSha,sha,
+        "--",".",":(exclude)server",":(exclude)tests",":(exclude)docs",":(exclude)*.sh");
+    }
+    const note = ahead ? "Версия на плате новее версии в GitHub"
+      : !behind && rebuild ? "Установленная сборка требует обновления" : "";
+    const hasUpdate = !ahead && (behind > 0 || rebuild);
+    return NextResponse.json({...progress,...info,hasUpdate,note,
+      updateError:hasUpdate ? updateError : "", updateFix:hasUpdate ? updateFix : ""});
   } catch {
     return NextResponse.json({...progress,error:"Не удалось проверить ветку " + branch});
   }

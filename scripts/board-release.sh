@@ -51,6 +51,10 @@ else
   timeout 120 git fetch --no-tags origin "refs/heads/$branch"
 fi
 target=$(git rev-parse FETCH_HEAD)
+if [ "$old" != "$target" ] && git merge-base --is-ancestor "$target" "$old"; then
+  echo 'error: На плате уже установлена более новая версия'
+  failed
+fi
 git merge-base --is-ancestor "$old" "$target" || { echo 'error: Ветка расходится с установленной версией'; failed; }
 git diff --quiet --cached HEAD
 git diff --quiet HEAD -- . ':(exclude)package-lock.json' || { echo 'error: Your local changes'; failed; }

@@ -52,7 +52,7 @@ interface SysData {
 interface SyncLogEntry { ts: number; level: "info" | "warn" | "error"; line: string; }
 interface SyncResult { ok: boolean; error?: string; duration: number; logs: SyncLogEntry[]; startedAt: number; }
 interface UpdateInfo {
-  hasUpdate?: boolean; error?: string;
+  hasUpdate?: boolean; error?: string; note?: string;
   processStatus?: "idle" | "running" | "restarting" | "done";
   remote?: { sha: string; message: string; date: string };
   localSha?: string;
@@ -1874,7 +1874,7 @@ export function WiFiManagerModal({ isOpen, onClose, onBoardOfflineChange, onDang
                             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                               <div style={{ width: 7, height: 7, borderRadius: "50%", background: "#f59e0b", boxShadow: "0 0 0 2px rgba(245,158,11,0.25)", flexShrink: 0 }} />
                               <span className="input-header" style={{ fontSize: 12, color: "#92400e", flex: 1 }}>
-                                Доступна новая прошивка · {fmtDate(updateInfo.remote?.date ?? "")}
+                                {updateInfo.note || "Доступно обновление приложения · " + fmtDate(updateInfo.remote?.date ?? "")}
                               </span>
                               <button onClick={() => setCommitOpen((v) => !v)} className="input-header" style={{ fontSize: 12, color: "#7D5E42", fontWeight: 600, background: "none", border: "none", cursor: "pointer", padding: 0 }}>
                                 {commitOpen ? "Скрыть" : "Подробнее"}
@@ -1892,6 +1892,8 @@ export function WiFiManagerModal({ isOpen, onClose, onBoardOfflineChange, onDang
                               </div>
                             )}
                           </div>
+                        ) : updateInfo.note ? (
+                          <div className="input-header" style={{ fontSize: 12, color: "#7D5E42" }}>{updateInfo.note}</div>
                         ) : updateInfo.processStatus === "running" || updateInfo.processStatus === "restarting" ? (
                           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                             <svg className="animate-spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D5E42" strokeWidth="2.5"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
@@ -2013,8 +2015,7 @@ export function WiFiManagerModal({ isOpen, onClose, onBoardOfflineChange, onDang
                     )}
 
                     {(() => {
-                      const canUpdate = !updating && (updateInfo?.hasUpdate || updateInfo?.error);
-                      const isForced = !updating && !updateInfo?.hasUpdate && !!updateInfo?.error;
+                      const canUpdate = !updating && !checking && !!updateInfo?.hasUpdate && !updateInfo?.error;
                       return (
                         <button onClick={handleGitUpdate} disabled={!canUpdate} className="input-header" style={{
                           width: "100%", padding: "11px 0", borderRadius: 11, border: "none",
@@ -2028,7 +2029,7 @@ export function WiFiManagerModal({ isOpen, onClose, onBoardOfflineChange, onDang
                           boxShadow: canUpdate && !updating ? "0 4px 14px rgba(125,94,66,0.3)" : "none",
                         }}>
                           {updating && <svg className="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>}
-                          {updating ? "Обновляю прошивку..." : updateDone ? "Готово! Перезагружаю..." : isForced ? "Обновить принудительно" : "Обновить прошивку"}
+                          {updating ? "Обновляю прошивку..." : updateDone ? "Готово! Перезагружаю..." : "Обновить приложение"}
                         </button>
                       );
                     })()}

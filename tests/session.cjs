@@ -13,12 +13,12 @@ process.env.NEXTAUTH_SECRET = secret;
 process.env.NEXTAUTH_URL = "https://choir.test";
 global.indexedDB = indexedDB;
 global.location = new URL(process.env.NEXTAUTH_URL);
-function load(file, mocks={}) {
+function load(file, mocks={}, runtime=process) {
   const script = ts.transpileModule(fs.readFileSync(path.join(root,file),"utf8"),{
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}
   }).outputText;
   const exports = {};
-  new Function("exports","require",script)(exports,id=>mocks[id]??require(id));
+  new Function("exports","require","process",script)(exports,id=>mocks[id]??require(id),runtime);
   return exports;
 }
 const policy=load("lib/session-policy.ts");
@@ -94,4 +94,36 @@ test("Открытие без сети через пять лет, смена р
     await vault.rememberReaderSession(new Response(null,{status}));
     assert.equal(await vault.offlineAccess(),false);
   }
+});
+
+test("Обновление платы различает отставание, локальное исправление и расхождение", async () => {
+  const sha="a".repeat(40), other="b".repeat(40);
+  let counts="2\t0", changed="", built=other;
+  const route=load("app/api/git-update/route.ts",{
+    "node:util":{promisify:()=>async (_,args)=>({stdout:{
+      fetch:"", "rev-parse":args[1]==="HEAD" ? sha : counts==="0\t0" ? sha : other,
+      "rev-list":counts,log:"bbbbbbb|2026-12-23|Версия",diff:changed,
+    }[args[0]]})},
+    "node:fs":{
+      existsSync:()=>true,
+      statSync:()=>({mtimeMs:Date.now()}),
+      readFileSync:file=>file.endsWith(".log")?"FAILED\nerror: Ветка расходится":file.endsWith("BUILD_ID")?"123":built,
+    },
+    "next/server":{NextResponse:{json:value=>value}},
+  },{...process,cwd:()=>"/mnt/ssd/AI-music-notes",env:{IS_LOCAL_SERVER:"true",NEXT_PUBLIC_BUILD_ID:"123"}});
+  const check=()=>route.GET({nextUrl:new URL("https://choir.test/api/git-update")});
+  assert.equal((await check()).hasUpdate,false);
+  assert.match((await check()).note,/новее/);
+  counts="0\t0";
+  assert.equal((await check()).hasUpdate,false);
+  assert.equal((await check()).updateError,"");
+  changed="app/page.tsx";
+  assert.equal((await check()).hasUpdate,true);
+  built=sha;
+  assert.equal((await check()).hasUpdate,false);
+  counts="0\t1";
+  assert.equal((await check()).hasUpdate,true);
+  counts="1\t1";
+  assert.equal((await check()).hasUpdate,false);
+  assert.match((await check()).error,/разные изменения/);
 });
