@@ -1,21 +1,23 @@
-// v2026-05-29e
-import { NextResponse } from "next/server";
-import { spawn, execSync } from "child_process";
-import { readFileSync, existsSync, unlinkSync } from "fs";
+import { NextRequest, NextResponse } from "next/server";
+import { getToken } from "next-auth/jwt";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { readFileSync, existsSync, statSync } from "node:fs";
 
-const LOG_FILE = "/tmp/git-update.log";
-;
+const run = promisify(execFile);
 const APP_DIR = "/mnt/ssd/AI-music-notes";
-
-function isLinux() {
-  try { execSync("which git", { stdio: "ignore" }); return process.platform === "linux"; } catch { return false; }
+const LOG_FILE = "/tmp/git-update.log";
+const branch = "feature/offline-first";
+const onBoard = () => process.env.IS_LOCAL_SERVER === "true" && process.cwd() === APP_DIR;
+const git = async (...args: string[]) => (await run("git", args, {
+  cwd: APP_DIR, timeout: 15000, env: {...process.env,GIT_TERMINAL_PROMPT:"0"}
+})).stdout.trim();
+const clean = (line: string) => line.replace(/https?:\/\/[^\s@/]+@/g,"https://***@");
+let checking: Promise<string> | undefined;
+function fetchBranch() {
+  return checking ??= git("fetch","--no-tags","origin",
+    "refs/heads/"+branch+":refs/remotes/origin/"+branch).finally(() => { checking = undefined; });
 }
-
-function localSha(): string {
-  try { return execSync(`git -C ${APP_DIR} rev-parse HEAD`, { encoding: "utf8" }).trim(); } catch { return ""; }
-}
-
-// ── GET — check for update ─────────────────────────────────────────────────────
 
 /**
  * Последние строки журнала обновления — то, что реально печатают git и npm.
@@ -26,7 +28,7 @@ function localSha(): string {
  */
 function readLogTail(limit = 40): string[] {
   try {
-    return readFileSync(LOG_FILE, "utf8")
+    return clean(readFileSync(LOG_FILE, "utf8"))
       .split("\n")
       .map((line) => line.replace(/\r.*$/, "").trimEnd())
       .filter((line) => line && !/^[\s|/\\\-=*]+$/.test(line))
@@ -46,7 +48,7 @@ function explainFailure(log: string, stale: boolean): { reason: string; fix: str
   if (/Could not resolve host|Temporary failure in name resolution/.test(log))
     return {
       reason: "Плата не видит github.com: нет интернета или не работает DNS",
-      fix: "Подключите плату к Wi-Fi с интернетом — вкладка «Сеть» в этом окне. Если сеть уже подключена, проверьте, что в ней есть интернет: внешний USB-адаптер платы капризен и в сетях с фильтрацией по MAC требует разрешить адрес 78:20:51:45:8c:7c.",
+      fix: "На вкладке «Сеть» проверьте подключение USB-адаптера к сети с интернетом. Локальная сеть планшетов работает отдельно.",
     };
   if (/Authentication failed|could not read Username|Permission denied \(publickey/.test(log))
     return {
@@ -61,7 +63,7 @@ function explainFailure(log: string, stale: boolean): { reason: string; fix: str
   if (/Your local changes|would be overwritten|Merge conflict/.test(log))
     return {
       reason: "На плате есть свои правки, и обновление не ложится поверх них",
-      fix: "Зайдите на плату по SSH и выполните git checkout -- . в папке приложения, чтобы отменить местные правки, затем повторите обновление. Если правки нужны — сохраните их заранее.",
+      fix: "Сохраните изменения отдельно и проверьте git status перед обновлением.",
     };
   if (/unable to access|Connection timed out|Failed to connect/.test(log))
     return {
@@ -100,7 +102,8 @@ function explainFailure(log: string, stale: boolean): { reason: string; fix: str
       };
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!onBoard()) return NextResponse.json({error:"Доступно только на плате"}, {status:404});
   let processStatus: "idle" | "running" | "restarting" | "done" = "idle";
   let updateProgress = 0;
   let updateStage = "";
@@ -109,8 +112,8 @@ export async function GET() {
   const logTail = readLogTail();
 
   if (existsSync(LOG_FILE)) {
-    const { mtimeMs } = require("fs").statSync(LOG_FILE);
-    const log = readFileSync(LOG_FILE, "utf8");
+    const { mtimeMs } = statSync(LOG_FILE);
+    const log = clean(readFileSync(LOG_FILE, "utf8"));
 
     // Во время сборки Next.js на RPi паузы могут быть 10–15 мин — даём больше времени
     const isBuilding = log.includes("BUILDING") && !log.includes("DONE");
@@ -158,124 +161,42 @@ export async function GET() {
     }
   }
 
-  if (!isLinux()) {
-    return NextResponse.json({
-      processStatus, updateProgress, updateStage, updateError, updateFix, logTail,
-      hasUpdate: true,
-      remote: {
-        sha: "abc1234",
-        message: "feat: добавить кнопку обновления прошивки через Git",
-        date: new Date(Date.now() - 3600_000).toISOString(),
-      },
-      localSha: "def5678",
-    });
-  }
-
-  // Используем git напрямую — без GitHub API, без rate limit
+  const progress = {processStatus, updateProgress, updateStage, updateError, updateFix, logTail};
+  if (processStatus === "running" || processStatus === "restarting" || req.nextUrl.searchParams.has("status"))
+    return NextResponse.json(progress);
   try {
-    // git fetch обновляет origin/main локально (~1-2s, нужен интернет)
-    execSync(`git -C ${APP_DIR} fetch origin main --quiet`, { timeout: 15_000 });
-  } catch {
-    return NextResponse.json({
-      processStatus, updateProgress, updateStage, updateError, updateFix, logTail,
-      error: "Нет соединения с репозиторием",
-    }, { status: 500 });
-  }
-
-  try {
-    const sha = localSha();
-    const remoteSha = execSync(`git -C ${APP_DIR} rev-parse origin/main`, { encoding: "utf8" }).trim();
-
-    // Данные последнего коммита на origin/main
-    const logLine = execSync(
-      `git -C ${APP_DIR} log origin/main -1 --pretty=format:"%s|%aI"`,
-      { encoding: "utf8" }
-    ).trim();
-    const [message = "", date = ""] = logLine.split("|");
-
-    // До 10 последних коммитов на origin/main
-    const logLines = execSync(
-      `git -C ${APP_DIR} log origin/main -10 --pretty=format:"%h|%s|%aI"`,
-      { encoding: "utf8" }
-    ).trim().split("\n").filter(Boolean);
-    const recentCommits = logLines.map((line) => {
-      const [s, m, d] = line.split("|");
-      return { sha: s ?? "", message: m ?? "", date: d ?? "" };
+    await fetchBranch();
+    const [sha, remote, history] = await Promise.all([
+      git("rev-parse","HEAD"), git("rev-parse","origin/"+branch),
+      git("log","origin/"+branch,"-10","--pretty=format:%h|%aI|%s"),
+    ]);
+    const recentCommits = history.split("\n").map(line => {
+      const [sha,date,...message] = line.split("|");
+      return {sha,date,message:message.join("|")};
     });
-
-    const hasUpdate = !!remoteSha && remoteSha !== sha;
-
-    /**
-     * Прошлая неудача перестаёт что-либо значить, когда обновлять уже нечего.
-     *
-     * Журнал обновления лежит в файле и переживает любое успешное обновление,
-     * сделанное в обход кнопки — через deploy.sh или git pull руками. Без этой
-     * проверки старая запись висела бы на экране и после того, как плата уже
-     * догнала репозиторий: человек всё исправил, а приложение продолжает
-     * жаловаться. Заодно убираем сам файл, чтобы запись не всплыла снова.
-     *
-     * Отметку об успехе не трогаем: её ждёт опрос после нажатия кнопки, и
-     * стоит убрать файл раньше времени — опрос не дождётся и зациклится.
-     */
-    if (!hasUpdate && updateError) {
-      updateError = "";
-      updateFix = "";
-      logTail.length = 0;
-      try { unlinkSync(LOG_FILE); } catch {}
-    }
-
-    return NextResponse.json({
-      processStatus, updateProgress, updateStage, updateError, updateFix, logTail,
-      hasUpdate,
-      remote: { sha: remoteSha.slice(0, 7), message, date },
-      localSha: sha.slice(0, 7),
-      recentCommits,
-    });
+    const runningBuild = process.env.NEXT_PUBLIC_BUILD_ID;
+    const installed = readFileSync(APP_DIR+"/.next/BUILD_ID","utf8").trim();
+    const revision = APP_DIR+"/.next/MUSIC_COMMIT";
+    const builtSha = existsSync(revision) ? readFileSync(revision,"utf8").trim() : "";
+    return NextResponse.json({...progress, hasUpdate:sha !== remote || builtSha !== sha || !!updateError || runningBuild !== installed,
+      remote:recentCommits[0],localSha:sha.slice(0,7),recentCommits});
   } catch {
-    return NextResponse.json({ processStatus, updateProgress, updateStage, updateError, updateFix, logTail, error: "Ошибка чтения git" }, { status: 500 });
+    return NextResponse.json({...progress,error:"Не удалось проверить ветку " + branch});
   }
 }
 
-// ── POST — start update ────────────────────────────────────────────────────────
-
-export async function POST() {
-  const child = spawn(
-    "bash",
-    [
-      "-c",
-      // Журнал начинаем до всего остального, иначе при неудаче с nvm не будет
-      // ни строчки и снаружи это выглядит как «ничего не происходит».
-      // Вся цепочка обёрнута в скобки: любой сбой внутри дописывает FAILED,
-      // а не обрывается молча — иначе процент замирает и не объясняет причину.
-      //
-      // Не git pull, а приведение к состоянию репозитория. pull старался
-      // сохранить местные изменения и упирался в них: то файлы блокировок
-      // переписал npm install, то файлы принесли на плату вручную. Обновление
-      // вставало с «на плате есть свои правки», и починить это можно было
-      // только из терминала. Сохранять там нечего — код на плате никто не
-      // правит, — поэтому затираем без разговоров. Данные не тронуты: база,
-      // ноты и настройки репозиторием не ведутся
-      `echo "START $(date)" > ${LOG_FILE}
-export NVM_DIR="/home/pi/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
-{
-  cd ${APP_DIR} &&
-  echo "PULLING" >> ${LOG_FILE} &&
-  git fetch origin main >> ${LOG_FILE} 2>&1 &&
-  git reset --hard origin/main >> ${LOG_FILE} 2>&1 &&
-  echo "INSTALLING" >> ${LOG_FILE} &&
-  NODE_ENV=development npm install >> ${LOG_FILE} 2>&1 &&
-  echo "BUILDING" >> ${LOG_FILE} &&
-  npm run build >> ${LOG_FILE} 2>&1 &&
-  echo "RESTARTING" >> ${LOG_FILE} &&
-  sudo systemctl restart music-backend >> ${LOG_FILE} 2>&1 &&
-  echo "DONE" >> ${LOG_FILE} &&
-  sleep 2 &&
-  sudo systemctl restart music-frontend >> ${LOG_FILE} 2>&1
-} || echo "FAILED" >> ${LOG_FILE}`,
-    ],
-    { detached: true, stdio: "ignore" }
-  );
-  child.unref();
-
-  return NextResponse.json({ ok: true });
+export async function POST(req: NextRequest) {
+  if (!onBoard()) return NextResponse.json({error:"Доступно только на плате"},{status:404});
+  const token = await getToken({req,secret:process.env.NEXTAUTH_SECRET});
+  if (token?.role !== "регент") return NextResponse.json({error:"Войдите на плате как регент"},{status:403});
+  const uid = process.getuid?.();
+  try {
+    // Отдельная служба переживает разрыв связи с планшетом и перезапуск фронтенда.
+    await run("systemd-run", ["--user","--collect","--unit=music-update",
+      "--setenv=PATH="+process.env.PATH,"/bin/bash",APP_DIR+"/scripts/board-release.sh","online"],
+      {env:{...process.env,XDG_RUNTIME_DIR:"/run/user/"+uid},timeout:8000});
+    return NextResponse.json({ok:true});
+  } catch {
+    return NextResponse.json({error:"Проверьте запущенное обновление и службу systemd пользователя pi"},{status:409});
+  }
 }

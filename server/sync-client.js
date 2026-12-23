@@ -3,6 +3,9 @@
 // Каждые 5 минут тянет изменения с интернет-сервера через /api/sync/export.
 
 import fs from "fs";
+import { networkInterfaces } from "node:os";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { fileDigest } from "./library-cache.js";
 import path from "path";
@@ -43,14 +46,15 @@ function saveHistory(entry) {
 
 function getLastSyncTimestamp() {
   try {
-    return JSON.parse(fs.readFileSync(STATE_FILE, "utf8")).timestamp || 0;
+    const state = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+    return state.verifiedCovers ? state.timestamp || 0 : 0;
   } catch {
     return 0;
   }
 }
 
 function saveLastSyncTimestamp(ts) {
-  fs.writeFileSync(STATE_FILE, JSON.stringify({ timestamp: ts }), "utf8");
+  fs.writeFileSync(STATE_FILE, JSON.stringify({ timestamp: ts, verifiedCovers: true }), "utf8");
 }
 
 async function downloadFile(filename, expected) {
@@ -234,7 +238,12 @@ export async function fullReconciliation() {
 
 // ---------------------------------------------------------------------
 
-export async function syncFromInternet() {
+let running;
+export function syncFromInternet() {
+  return running ??= pullChanges().finally(() => { running = undefined; });
+}
+
+async function pullChanges() {
   console.log(
     "[sync] Проверяю обновления на интернет-сервере...",
     INTERNET_URL,
@@ -302,7 +311,7 @@ export async function syncFromInternet() {
   // Upsert songs — determine added vs updated
   for (const song of songs) {
     const existing = await dbFindOne({ _id: song._id });
-    if (existing?.deletedAt) continue;
+    if ((existing?.updatedAt || 0) > (song.updatedAt || 0) || existing?.deletedAt >= (song.updatedAt || 0)) continue;
     if (song.file?.filename && !(await downloadFile(song.file.filename, song.fileHash))) {
       complete = false;
       continue;
@@ -322,16 +331,25 @@ export async function syncFromInternet() {
   // Upsert stacks
   for (const stack of stacks) {
     const existing = await dbFindOne({ _id: stack._id });
-    if (existing?.deletedAt) continue;
+    if ((existing?.updatedAt || 0) > (stack.updatedAt || 0) || existing?.deletedAt >= (stack.updatedAt || 0)) continue;
     if (!(await dbUpdate({ _id: stack._id }, stack))) complete = false;
     const title = stack.title || stack.name || stack._id;
     if (!existing) changeAdded.push({ title, type: "stack" });
     else if (existing.updatedAt !== stack.updatedAt) changeUpdated.push({ title, type: "stack" });
   }
 
-  // Категории — один документ на всю библиотеку, просто перезаписываем
   if (categories?._id) {
-    if (!(await dbUpdate({ _id: categories._id }, categories))) complete = false;
+    const current = await dbFindOne({ _id: categories._id });
+    if (!current || (current.updatedAt || 0) <= (categories.updatedAt || 0)) {
+      let ready = true;
+      for (const {image} of categories.items || []) {
+        if (!image?.startsWith("/uploads/")) continue;
+        const hash = data.coverHashes?.[image];
+        if (!hash || !(await downloadFile(image.slice(9), hash))) ready = false;
+      }
+      if (!ready || !(await dbUpdate({ _id: categories._id }, categories))) complete = false;
+      else if (current?.updatedAt !== categories.updatedAt) io.emit("library-changed");
+    }
   }
 
   // Даже если на плате самой записи уже нет, подтверждение нужно iPad.
@@ -340,7 +358,7 @@ export async function syncFromInternet() {
     for (const id of ids) {
       const doc = await dbFindOne({ _id: id });
       const deletedAt = markers.get(id) || timestamp;
-      if (doc?.deletedAt === deletedAt) continue;
+      if (doc?.deletedAt === deletedAt || doc?.updatedAt > deletedAt) continue;
       const marker = { _id: id, docType, deletedAt, updatedAt: deletedAt, compacted: true };
       if (!(await dbUpdate({ _id: id }, marker))) { complete = false; continue; }
       changeDeleted.push({ title: doc?.name || id, type: docType });
@@ -431,10 +449,39 @@ export async function syncFromInternet() {
   // проверить сертификат не будет: плата почти всё время без сети, и проверка
   // по расписанию легко приходится на глухое время
   syncCertificateIfDue();
+  return complete;
+}
+
+// Внешний адаптер обслуживается wpa_supplicant. Не трогаем работающую
+// связь, точку доступа wlan0 и проводную сеть планшетов.
+function watchUplink() {
+  const run = promisify(execFile);
+  const wpa = async command => (await run("sudo", ["-n", "wpa_cli", "-i", "wlan1", command],
+    { timeout: 5000 })).stdout;
+  let missed = 0;
+  let warned = false;
+  setInterval(async () => {
+    const online = networkInterfaces().wlan1?.some(a => a.family === "IPv4" && !a.address.startsWith("169.254."));
+    if (online) {
+      if (missed) syncFromInternet().catch(e => console.warn("[sync]", e.message));
+      missed = 0;
+      return;
+    }
+    if (++missed % 4 || !fs.existsSync("/sys/class/net/wlan1")) return;
+    try {
+      if (/^wpa_state=(SCANNING|INACTIVE|DISCONNECTED)$/m.test(await wpa("status"))) {
+        await wpa("reassociate");
+      }
+    } catch {
+      if (!warned) console.warn("[sync] Недоступно автоматическое переподключение wlan1");
+      warned = true;
+    }
+  }, 15000);
 }
 
 export function startSyncScheduler() {
-  if (!process.env.IS_LOCAL_SERVER) return;
+  if (process.env.IS_LOCAL_SERVER !== "true") return;
+  if (process.platform === "linux") watchUplink();
 
   console.log("[sync] Локальный сервер: запускаю планировщик синхронизации");
 

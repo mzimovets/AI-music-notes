@@ -6,7 +6,7 @@ import { fileURLToPath } from "url";
 import multer from "multer";
 import crypto from "crypto";
 import { execSync } from "child_process";
-import { withFileDigests } from "../library-cache.js";
+import { fileDigest, withFileDigests } from "../library-cache.js";
 import { database, io } from "../index.js";
 import { metricsDb } from "../metrics-db.js";
 
@@ -59,6 +59,11 @@ function verifyCertKey(req, res, next) {
 const CERT_DIR = process.env.CERT_SOURCE_DIR || "/etc/ssl/songs";
 
 export const syncRoutes = (app, upload) => {
+  // При автономной подмене DNS нельзя считать саму плату мастером.
+  app.use("/api/sync", (req, res, next) => {
+    if (process.env.IS_LOCAL_SERVER === "true" && /^\/(export|ids|push-)/.test(req.path)) return res.sendStatus(503);
+    next();
+  });
   /**
    * GET /api/sync/cert — текущий сертификат для платы.
    *
@@ -116,7 +121,7 @@ export const syncRoutes = (app, upload) => {
         // Категории тоже переносим: без них у платы остаётся стартовый список,
         // и переименованные или добавленные регентом категории туда не доедут
         docType: { $in: ["song", "stack", "categories"] },
-        updatedAt: { $gte: since },
+        ...(since ? { updatedAt: { $gte: since } } : {}),
       },
       async (err, docs) => {
         if (err) return res.status(500).json({ error: err.message });
@@ -141,6 +146,9 @@ export const syncRoutes = (app, upload) => {
           songs: await withFileDigests(liveSongs),
           stacks: liveStacks,
           categories,
+          coverHashes: Object.fromEntries(await Promise.all((categories?.items || [])
+            .map(c => c.image).filter(url => url?.startsWith("/uploads/"))
+            .map(async url => [url, await fileDigest(url.slice(9))]))),
           deletedSongIds,
           deletedStackIds,
         });
@@ -254,9 +262,10 @@ export const syncRoutes = (app, upload) => {
     return await digest(left) === await digest(right);
   }
 
-  function isDeleted(id) {
-    return new Promise((resolve, reject) => database.findOne({ _id: id },
-      (err, row) => err ? reject(err) : resolve(Boolean(row?.deletedAt))));
+  function rejectStale(doc) {
+    return new Promise((resolve, reject) => database.findOne({ _id: doc._id },
+      (err, row) => err ? reject(err) : resolve(Boolean(row?.deletedAt) ||
+        (row?.updatedAt || 0) > (doc.deletedAt || doc.updatedAt || 0))));
   }
 
   // POST /api/sync/push-song
@@ -289,9 +298,9 @@ export const syncRoutes = (app, upload) => {
       async function acceptSong() {
         // Удаление окончательно для данного ID. Повтор старого push с платы
         // не должен перезаписать ни маркер, ни файл новой записи.
-        if ((await isDeleted(doc._id)) && !doc.deletedAt) {
+        if (await rejectStale(doc)) {
           if (req.file) fs.unlinkSync(req.file.path);
-          return res.json({ status: "ok", ignored: "deleted" });
+          return res.json({ status: "ok", ignored: "outdated" });
         }
         if (doc.deletedAt) doc.deletedAt = doc.updatedAt = Date.now();
         if (req.file && doc.deletedAt) fs.unlinkSync(req.file.path);
@@ -338,7 +347,7 @@ export const syncRoutes = (app, upload) => {
     if (!doc?._id) return res.status(400).json({ error: "Отсутствует _id" });
 
     try {
-      if (!doc.deletedAt && await isDeleted(doc._id)) return res.json({ status: "ok", ignored: "deleted" });
+      if (await rejectStale(doc)) return res.json({ status: "ok", ignored: "outdated" });
     } catch { return res.sendStatus(503); }
     if (doc.deletedAt) doc.deletedAt = doc.updatedAt = Date.now();
     database.update({ _id: doc._id }, doc, { upsert: true }, (err) => {
@@ -452,7 +461,10 @@ export const syncRoutes = (app, upload) => {
 
     try {
       const { syncFromInternet } = await import("../sync-client.js");
-      await syncFromInternet();
+      if (!await syncFromInternet()) {
+        ok = false;
+        error = "Сверка не завершена. Проверьте соединение и журнал загрузки файлов.";
+      }
     } catch (e) {
       ok = false;
       error = e.message;

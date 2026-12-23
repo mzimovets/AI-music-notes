@@ -27,37 +27,21 @@ const RPI_DYNAMIC_DOMAIN = "https://rpi.nevsky-sobor.ru";
 const RPI_MDNS_DOMAIN = "https://raspberrypi-songs.local";
 
 async function fetchLocalServerInfo(): Promise<LocalServerInfo> {
-  // Таймауты увеличены с 1200-1500 до 4000: через сторонние роутеры (TP-Link,
-  // Keenetic) изредка (замерено — 2 из 20 запросов) новое TLS-соединение
-  // подвисает на 6-7с при полностью свободном CPU на плате — похоже на
-  // сетевую заминку самого роутера/Wi-Fi при установлении соединения, а не
-  // на проблему приложения. Короткий таймаут превращал эту заминку в
-  // ложное "плата не в сети".
-  const [sameOrigin, localDomain, dynamicDomain, mdnsDomain] = await Promise.allSettled([
-    fetch("/api/local-server", { signal: AbortSignal.timeout(4000) })
-      .then((r) => r.json() as Promise<{ isLocal: boolean; hostname: string | null }>),
-    fetch(`${RPI_LOCAL_DOMAIN}/api/local-server`, { signal: AbortSignal.timeout(4000) })
-      .then((r) => r.json() as Promise<{ isLocal: boolean; hostname: string | null }>),
-    fetch(`${RPI_DYNAMIC_DOMAIN}/api/local-server`, { signal: AbortSignal.timeout(4000) })
-      .then((r) => r.json() as Promise<{ isLocal: boolean; hostname: string | null }>),
-    // Таймаут заметно больше, чем у обычных доменов: для .local-адреса
-    // сначала идёт разрешение имени через mDNS (на iOS это само по себе
-    // секунда-две), и только потом установка защищённого соединения. С общими
-    // 1,2 секунды запрос обрывался по таймауту, хотя вручную в браузере тот
-    // же адрес открывался — там лимита нет
-    fetch(`${RPI_MDNS_DOMAIN}/api/local-server`, { signal: AbortSignal.timeout(5000) })
-      .then((r) => r.json() as Promise<{ isLocal: boolean; hostname: string | null }>),
-  ]);
-
-  // same-origin/local/dynamic-домены — уже проверенные в бою пути, их не
-  // трогаем. Override нужен только для нового mDNS-пути: он находит плату
-  // именно тогда, когда DNS-подмена на точке доступа платы не сработала
-  // (сторонний роутер), поэтому и getBackendBaseUrl() на неё полагаться не
-  // может — переопределяем на прямой адрес Express через nginx (см. setup-https.sh)
-  if (sameOrigin.status === "fulfilled" && sameOrigin.value.isLocal) {
-    setResolvedBackendOverride(null);
-    return { isLocal: true, hostname: sameOrigin.value.hostname, rpiBaseUrl: "", loading: false };
+  const probe = async (url: string, ms = 4000) => {
+    const response = await fetch(url + "/api/local-server", {cache:"no-store", signal:AbortSignal.timeout(ms)});
+    if (!response.ok || response.redirected) throw Error("Нет ответа");
+    return response.json() as Promise<{isLocal:boolean;hostname:string|null}>;
+  };
+  // Используем имя из сертификата платы и отдельный порт Express.
+  const here = await probe("").catch(() => null);
+  if (here?.isLocal) {
+    setResolvedBackendOverride(location.hostname === "songs.nevsky-sobor.ru"
+      ? "https://songs.nevsky-sobor.ru:4443" : null);
+    return {isLocal:true, hostname:here.hostname, rpiBaseUrl:"", loading:false};
   }
+  const [localDomain,dynamicDomain,mdnsDomain] = await Promise.allSettled([
+    probe(RPI_LOCAL_DOMAIN), probe(RPI_DYNAMIC_DOMAIN), probe(RPI_MDNS_DOMAIN,5000),
+  ]);
   if (localDomain.status === "fulfilled" && localDomain.value.isLocal) {
     setResolvedBackendOverride(null);
     return { isLocal: true, hostname: localDomain.value.hostname, rpiBaseUrl: RPI_LOCAL_DOMAIN, loading: false };
@@ -70,7 +54,6 @@ async function fetchLocalServerInfo(): Promise<LocalServerInfo> {
     setResolvedBackendOverride(`${RPI_MDNS_DOMAIN}:4443`);
     return { isLocal: true, hostname: mdnsDomain.value.hostname, rpiBaseUrl: RPI_MDNS_DOMAIN, loading: false };
   }
-  setResolvedBackendOverride(null);
   return { isLocal: false, hostname: null, rpiBaseUrl: "", loading: false };
 }
 
@@ -85,6 +68,11 @@ async function fetchLocalServerInfo(): Promise<LocalServerInfo> {
  */
 let lastKnown: LocalServerInfo | null = null;
 
+let pending: Promise<LocalServerInfo> | undefined;
+function detect() {
+  return pending ??= fetchLocalServerInfo().finally(() => { pending = undefined; });
+}
+
 export function useLocalServer(): LocalServerInfo {
   const [state, setState] = useState<LocalServerInfo>(
     () => lastKnown ?? { isLocal: false, hostname: null, rpiBaseUrl: "", loading: true },
@@ -98,7 +86,7 @@ export function useLocalServer(): LocalServerInfo {
   const consecutiveFailures = useRef(0);
 
   const check = useCallback(async () => {
-    const info = await fetchLocalServerInfo();
+    const info = await detect();
     if (info.isLocal) {
       consecutiveFailures.current = 0;
       wasLocal.current = true;
@@ -108,6 +96,7 @@ export function useLocalServer(): LocalServerInfo {
     }
     consecutiveFailures.current += 1;
     if (!wasLocal.current || consecutiveFailures.current >= 2) {
+      setResolvedBackendOverride(null);
       wasLocal.current = false;
       lastKnown = info;
       setState(info);

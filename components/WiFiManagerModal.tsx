@@ -1037,7 +1037,7 @@ export function WiFiManagerModal({ isOpen, onClose, onBoardOfflineChange, onDang
 
     updatePollRef.current = setInterval(async () => {
         try {
-          const res = await fetch(`${rpiBaseUrlRef.current}/api/git-update`);
+          const res = await fetch(`${rpiBaseUrlRef.current}/api/git-update?status=1`);
           // Разбираем ответ и при ошибке тоже: вывод обновления там есть, а
           // git fetch на плате мог не пройти — из-за этого журнал замирал
           const data = await res.json().catch(() => null);
@@ -1081,7 +1081,12 @@ export function WiFiManagerModal({ isOpen, onClose, onBoardOfflineChange, onDang
     // строки от предыдущего обновления, будто это происходит прямо сейчас
     setUpdateInfo((prev) => (prev ? { ...prev, logTail: [], updateError: "", updateFix: "" } : prev));
     try {
-      await fetch(`${rpiBaseUrlRef.current}/api/git-update`, { method: "POST" });
+      const response = await fetch(`${rpiBaseUrlRef.current}/api/git-update`, { method: "POST" });
+      if (!response.ok) {
+        setUpdating(false);
+        showToast((await response.json()).error || "Ошибка запуска обновления", false);
+        return;
+      }
       startUpdateWatch();
     } catch { setUpdating(false); showToast("Ошибка запуска обновления", false); }
   };

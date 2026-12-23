@@ -736,3 +736,44 @@ test("Общие страницы на 166 песнях. Обрыв при ми�
   assert.deepEqual(downloads(e),[]);
   assert(!e.requests.includes("/api/notes-reader"));
 });
+
+test("После простоя плата не откатывает обложки, ноты и стопки. Новые изменения проходят", async () => {
+  const e = fixture();
+  const api = fetch;
+  const {getCategories} = require("../lib/categories-store.ts");
+  let date = 20;
+  globalThis.fetch = async (url, opts) => requestPath(url) === "/categories"
+    ? Response.json({status:"ok", local:e.local, updatedAt:date,
+        items:[{key:"other",name:"Другое",image:"/uploads/"+date+".jpg"}]})
+    : api(url, opts);
+  e.songs = [song("a","a.pdf",20)];
+  e.stacks[0].updatedAt = 20;
+  await syncLibrary();
+  e.requests.length = 0;
+  e.local = true;
+  date = 10;
+  e.songs = e.stacks = [];
+  e.deleted = [{id:"a",deletedAt:11}];
+  e.deletedStacks = [{id:"s",deletedAt:11}];
+  await syncLibrary();
+  assert.equal(getCategories()[0].image,"/uploads/20.jpg");
+  assert.equal(snapshot().songs[0].updatedAt,20);
+  assert.equal(snapshot().stacks[0].updatedAt,20);
+  assert.equal(await bytesAt(),pdf);
+  assert.deepEqual(downloads(e),[]);
+  date = 30;
+  e.deleted = [];
+  e.songs = [song("a","a.pdf",30)];
+  e.deletedStacks = [{id:"s",deletedAt:30}];
+  await syncLibrary();
+  assert.equal(getCategories()[0].image,"/uploads/30.jpg");
+  assert.equal(snapshot().stacks.length,0);
+  e.local = false;
+  e.stacks = [{_id:"s",docType:"stack",updatedAt:20,songs:[]}];
+  e.deletedStacks = [];
+  await syncLibrary();
+  assert.equal(snapshot().stacks.length,0);
+  e.stacks[0].updatedAt = 40;
+  await syncLibrary();
+  assert.equal(snapshot().stacks.length,1);
+});

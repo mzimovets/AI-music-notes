@@ -53,6 +53,7 @@ test("Сайт и плата синхронизируют файлы в обе �
     if (broken) return res.send("обрыв");
     res.sendFile(webPdf);
   });
+  app.get("/uploads/cover.jpg", (req,res) => res.sendFile(path.join(root,"web/uploads/cover.jpg")));
   (await load("web/routes/sync.js")).syncRoutes(app);
   const listener = await new Promise(resolve => {
     const srv = app.listen(0, "127.0.0.1", () => resolve(srv));
@@ -65,10 +66,17 @@ test("Сайт и плата синхронизируют файлы в обе �
   const song = {_id:"a", name:"A", docType:"song", file:{filename:"a.pdf"}, updatedAt:Date.now()};
   const stack = {_id:"s", docType:"stack", songs:[song], updatedAt:Date.now()};
   fs.writeFileSync(webPdf,"%PDF-1.7 A");
+  await save({_id:"categories",docType:"categories",updatedAt:Date.now(),items:[{image:"/uploads/cover.jpg"}]});
+  fs.writeFileSync(path.join(root,"web/uploads/cover.jpg"),"cover bytes");
   await save(song);
   await save(stack);
   await syncFromInternet();
   assert.equal(fs.readFileSync(piPdf,"utf8"), "%PDF-1.7 A");
+  assert.equal(fs.readFileSync(path.join(root,"pi/uploads/cover.jpg"),"utf8"),"cover bytes");
+  await pushSongToRemote({...song,deletedAt:1,updatedAt:1});
+  await pushStackToRemote({...stack,updatedAt:1,name:"старое"});
+  assert.equal((await find(web,"a")).deletedAt,undefined);
+  assert.equal((await find(web,"s")).name,undefined);
   await save({...song, name:"Б", updatedAt:Date.now()});
   await syncFromInternet();
   assert.equal(downloads, 1);

@@ -31,7 +31,7 @@ if (!env.NEXT_PUBLIC_BASIC_BACK_URL || !/^https:\/\//.test(url || '') || /localh
   throw Error("Проверьте адрес API на VPS")
 for (const k of Object.keys(process.env)) if(k.startsWith('NEXT_PUBLIC_')) delete process.env[k]
 console.log('API браузера',new URL(url).origin)
-require('child_process').execFileSync('npm',['run','build'],{stdio:'inherit',env:{...process.env,...env,BUILD_ID:String(Date.now())}})
+require('child_process').execFileSync('npm',['run','build'],{stdio:'inherit',env:{...process.env,...env,NEXT_PUBLIC_BASIC_BACK_URL:'http://127.0.0.1:4000',NEXT_PUBLIC_BROWSER_BACK_URL:url,BUILD_ID:String(Date.now())}})
 JS
 git diff --exit-code --quiet HEAD
 echo 'Отправляю только отдельную ветку'
@@ -42,3 +42,5 @@ remote_notes "umask 077; mkdir -p '$stage/new/.next'"
 rsync -az --delete --exclude=/cache/ -e "ssh $opts" .next/ "$host:$stage/new/.next/"
 rsync -az -e "ssh $opts" public/sw.js "$host:$stage/new/sw.js"
 remote_notes bash -s -- deploy "$sha" "$(cat .next/BUILD_ID)" "$(shasum -a 256 public/sw.js | cut -d' ' -f1)" < scripts/offline-release.sh
+
+printf '%s %s %s\n' "$sha" "$(cat .next/BUILD_ID)" "$(shasum -a 256 public/sw.js | cut -d' ' -f1)" > "$(git rev-parse --git-path music-vps-build)"

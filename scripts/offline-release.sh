@@ -23,6 +23,16 @@ if [ "$1" = rollback ] && [ "$level" -gt 0 ]; then
   base=$previousBase
 fi
 front=ai-music-front
+restart_api() {
+  if [ -f "$state/api" ]; then
+    pm2 restart ai-music-back >/dev/null
+    for attempt in {1..15}; do
+      if curl -fsS --max-time 3 http://127.0.0.1:4000/categories | grep -q '"status":"ok"'; then return 0; fi
+      sleep 1
+    done
+    return 1
+  fi
+}
 verify_release() {
   local url i
   for url in http://127.0.0.1:3000 https://songs.nevsky-sobor.ru; do
@@ -53,6 +63,7 @@ restore_release() {
     fi
   done
   if [ -f "$state/lock" ]; then cp -p "$state/lock" package-lock.json; fi
+  restart_api
   pm2 restart "$front" >/dev/null
   verify_release "$(cat .next/BUILD_ID)" "$(sha256sum public/sw.js | cut -d' ' -f1)"
   mv "$state" "$state.restored-$(date +%s)"
@@ -84,6 +95,10 @@ fi
 pm2 describe "$front" >/dev/null
 mkdir -p "$state"/{old,failed}/public
 git symbolic-ref --short -q HEAD > "$state/branch" || echo "$base" > "$state/branch"
+if ! git diff --quiet "$base" "$target" -- server; then
+  pm2 describe ai-music-back >/dev/null
+  touch "$state/api"
+fi
 echo "$target" > "$state/target"
 trap 'echo "Ошибка переключения. Возвращаю прежнюю сборку"; restore_release; exit 1' EXIT
 if ! git diff --quiet -- package-lock.json; then
@@ -96,6 +111,7 @@ for item in "${items[@]}"; do
   mv "$item" "$state/old/$item"
   mv "$stage/new/${item#public/}" "$item"
 done
+restart_api
 pm2 restart "$front" >/dev/null
 verify_release "$3" "$4"
 trap - EXIT

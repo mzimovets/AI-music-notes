@@ -116,19 +116,25 @@ async function scanWlan1(): Promise<{ ssid: string; signal: number; security: st
 
 /** Подключение к сохранённой сети по id */
 async function connectSaved(networkId: string): Promise<{ ok: boolean; noInternet?: boolean; error?: string }> {
+  if (!/^\d+$/.test(networkId)) return {ok:false, error:"Некорректный номер сети"};
   await run(`sudo wpa_cli -i wlan1 select_network ${networkId}`);
-  for (let i = 0; i < 15; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
-    const state = await run("sudo wpa_cli -i wlan1 status | grep wpa_state | cut -d= -f2");
-    if (state === "COMPLETED") {
-      const internet = await checkInternet();
-      return { ok: true, noInternet: !internet };
+  try {
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const state = await run("sudo wpa_cli -i wlan1 status | grep wpa_state | cut -d= -f2");
+      if (state === "COMPLETED") {
+        const internet = await checkInternet();
+        return { ok: true, noInternet: !internet };
+      }
+      if (state === "DISCONNECTED" || state === "INACTIVE") {
+        return { ok: false, error: "Не удалось подключиться" };
+      }
     }
-    if (state === "DISCONNECTED" || state === "INACTIVE") {
-      return { ok: false, error: "Не удалось подключиться" };
-    }
+    return { ok: false, error: "Превышено время ожидания" };
+  } finally {
+    // select_network временно исключает остальные сети из автоподключения.
+    await run("sudo wpa_cli -i wlan1 enable_network all");
   }
-  return { ok: false, error: "Превышено время ожидания" };
 }
 
 /** Подключение к новой сети через wpa_supplicant */

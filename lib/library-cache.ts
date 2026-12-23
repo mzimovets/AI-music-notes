@@ -36,6 +36,7 @@ interface Snapshot { songs: Item[]; stacks: Item[] }
 interface Index {
   sharedPages?: boolean;
   removed: string[];
+  deletedAt?: Record<string, number>;
   garbage: string[];
   categories: SongCategory[];
   // Файл на устройстве до успешной замены. Новый адрес может ещё не работать.
@@ -135,15 +136,27 @@ function describe(row: Row): Item {
 
 // Отсутствие в списке не доказывает удаление. При переходе между сайтом и
 // платой сохраняем неизвестные серверу записи и подтверждённые удаления.
-function merge(rows: Catalog, previous: Item[], kind: string, removed: Set<string>) {
+function merge(rows: Catalog, previous: Item[], kind: string, removed: Set<string>, dates: Record<string, number>) {
   const items = new Map(previous.map(item => [item.id, item]));
   const accepted: Row[] = [];
-  for (const { id } of rows.deleted) removed.add(kind + "/" + id);
+  for (const { id, deletedAt } of rows.deleted) {
+    const key = kind + "/" + id;
+    if ((items.get(id)?.updatedAt || 0) > deletedAt) continue;
+    dates[key] = Math.max(dates[key] || 0, deletedAt);
+    removed.add(key);
+  }
   for (const id of Array.from(items.keys())) if (removed.has(kind + "/" + id)) items.delete(id);
   for (const row of rows.docs) {
-    if (removed.has(kind + "/" + row._id)) continue;
+    const key = kind + "/" + row._id;
+    if (removed.has(key)) {
+      // Только мастер вправе восстановить запись. У старых клиентов нет даты удаления.
+      if (rows.local || (dates[key] && (row.updatedAt || 0) <= dates[key])) continue;
+      removed.delete(key);
+      delete dates[key];
+    }
     const prev = items.get(row._id);
     if (prev && prev.updatedAt > (row.updatedAt || 0)) continue;
+    if (rows.local && prev && rows.legacy) continue;
     // Одинаковая дата при разных байтах — плата ещё не получила новый
     // файл или на ней нет файла. Не откатываем проверенную копию с сайта.
     if (rows.local && prev?.fileHash && prev.updatedAt === row.updatedAt &&
@@ -362,12 +375,13 @@ async function sync() {
   const prior = snapshot();
   const index = loadIndex();
   const removed = new Set(index.removed);
+  const dates = index.deletedAt ??= {};
   for (const stack of prior.stacks) index.stackFiles[stack.id] ??= stack.files || [];
-  const songs = merge(scores, prior.songs, "song", removed);
+  const songs = merge(scores, prior.songs, "song", removed, dates);
   // Отставшая плата может вернуть старый состав с уже удалённой нотой.
   programs.docs = programs.docs.filter(row =>
     !row.songs?.some((entry: Row) => removed.has("song/" + entry?._id)));
-  const stacks = merge(programs, prior.stacks, "stack", removed);
+  const stacks = merge(programs, prior.stacks, "stack", removed, dates);
   const categories = getCategories();
   index.removed = Array.from(removed);
   for (const s of prior.songs) if (s.filename && !index.filenames[s.id]) index.filenames[s.id] = s.filename;

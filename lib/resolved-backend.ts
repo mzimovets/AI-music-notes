@@ -20,5 +20,7 @@ export function getResolvedBackendOverride(): string | null {
 }
 
 export function setResolvedBackendOverride(url: string | null) {
+  if (resolved === url) return;
   resolved = url;
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("sw-sync-needed"));
 }

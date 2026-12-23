@@ -44,6 +44,9 @@ const normalizeItems = (items) => {
   return result;
 };
 
+const response = doc => ({ status: "ok", items: doc.items, updatedAt: doc.updatedAt || 0,
+  local: process.env.IS_LOCAL_SERVER === "true" });
+
 export const categoriesRoutes = (app) => {
   app.get("/categories", (req, res) => {
     database.findOne({ _id: CATEGORIES_ID }, (err, doc) => {
@@ -51,7 +54,7 @@ export const categoriesRoutes = (app) => {
       res.set("Cache-Control", "no-store");
 
       if (doc?.items) {
-        res.json({ status: "ok", items: doc.items });
+        res.json(response(doc));
         return;
       }
 
@@ -59,12 +62,12 @@ export const categoriesRoutes = (app) => {
         _id: CATEGORIES_ID,
         docType: "categories",
         items: DEFAULT_ITEMS,
-        updatedAt: Date.now(),
+        updatedAt: 0,
       };
       database.insert(seed, (insertErr) => {
         if (insertErr) console.log("err", insertErr);
         console.log("seeded categories");
-        res.json({ status: "ok", items: seed.items });
+        res.json(response(seed));
       });
     });
   });
@@ -96,7 +99,7 @@ export const categoriesRoutes = (app) => {
         console.log("updating categories:", items.length);
         if (err) return res.sendStatus(500);
         io.emit("library-changed");
-        res.json({ status: "ok", items });
+        res.json(response(doc));
         if (!err) pushLocalChangeToRemote(doc);
 
         if (!err) {

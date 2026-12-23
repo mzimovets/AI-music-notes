@@ -12,7 +12,7 @@ import { libraryScheduler } from "@/lib/library-scheduler";
 import { syncLibrary, subscribeLibrary, libraryStatus, serverStatus } from "@/lib/library-cache";
 import { socket } from "@/lib/socket";
 import { useLocalServer } from "@/hooks/useLocalServer";
-import { SPLASH_FORCE_KEY } from "@/components/SplashScreen";
+
 
 
 
@@ -86,33 +86,11 @@ export function ServiceWorkerManager() {
     };
   }, []);
 
-  /**
-   * Переключились между платой и интернетом — открываемся заново.
-   *
-   * У платы и сайта могут быть разные сборки, и приложение, открытое с одной,
-   * продолжало работать с другой: страницы и данные оказывались вперемешку, и
-   * в какой-то момент переставали открываться разделы. Чистая перезагрузка
-   * снимает это целиком, а заставка делает её понятной — видно, что приложение
-   * переподключается, а не сломалось.
-   *
-   * Раньше это стояло только на странице программы, то есть почти никогда не
-   * срабатывало: сеть чаще меняют, находясь в списках.
-   */
+  // При смене сети обновляем данные. Смену самой сборки обрабатывает controllerchange.
   const localServer = useLocalServer();
-  const knownIsLocal = useRef<boolean | null>(null);
   useEffect(() => {
-    if (localServer.loading) return;
-
-    if (knownIsLocal.current === null) {
-      knownIsLocal.current = localServer.isLocal;
-      return;
-    }
-    if (knownIsLocal.current === localServer.isLocal) return;
-
-    knownIsLocal.current = localServer.isLocal;
-    try { sessionStorage.setItem(SPLASH_FORCE_KEY, "1"); } catch {}
-    window.location.reload();
-  }, [localServer.isLocal, localServer.loading]);
+    if (!localServer.loading) window.dispatchEvent(new CustomEvent("sw-sync-needed"));
+  }, [localServer.isLocal, localServer.loading, localServer.rpiBaseUrl]);
 
   // SW регистрируется всегда
   useEffect(() => {

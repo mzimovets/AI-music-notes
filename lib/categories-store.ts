@@ -29,7 +29,7 @@ let current: SongCategory[] = readCache() ?? empty;
 const listeners = new Set<() => void>();
 
 const publish = (items: SongCategory[]) => {
-  if (items.length === current.length && items.every((c, i) =>
+  if (readCache() && items.length === current.length && items.every((c, i) =>
     c.key === current[i].key && c.image === current[i].image && c.name === current[i].name)) return;
   current = items;
   if (typeof window !== "undefined") {
@@ -50,14 +50,29 @@ export const getCategories = () => current;
 
 export const getServerCategories = () => empty;
 
+const DATE_KEY = CACHE_KEY + "-updated";
+function accept(data: {items: SongCategory[]; updatedAt?: number; local?: boolean}, saved = false) {
+  let previous = 0;
+  try { previous = Number(localStorage.getItem(DATE_KEY)) || 0; } catch {}
+  const date = Number(data.updatedAt) || 0;
+  // Старый API не указывает источник. Его ответ пригоден только для первого запуска.
+  if (!saved && readCache()?.length && (date < previous ||
+      (data.local !== false && (!previous || date === previous)))) return;
+  publish(data.items);
+  try { localStorage.setItem(DATE_KEY, String(date)); } catch {}
+}
+
 export const fetchCategories = async () => {
   try {
-    const res = await fetch(`${getBackendBaseUrl()}/categories`, {
+    const base = getBackendBaseUrl();
+    const res = await fetch(`${base}/categories`, {
+      cache: "no-store",
       signal: AbortSignal.timeout(5000),
     });
     const data = await res.json();
+    if (base !== getBackendBaseUrl()) return false;
     if (res.ok && data.status === "ok" && Array.isArray(data.items)) {
-      publish(data.items);
+      accept(data);
       return true;
     }
   } catch {
@@ -75,7 +90,7 @@ export const saveCategories = async (items: SongCategory[]) => {
   if (data.status !== "ok") {
     throw new Error(data.message || "Не удалось сохранить категории");
   }
-  publish(data.items);
+  accept(data, true);
   window.dispatchEvent(new CustomEvent("sw-sync-needed"));
   return data.items as SongCategory[];
 };
