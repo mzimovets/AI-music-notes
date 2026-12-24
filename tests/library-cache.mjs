@@ -777,3 +777,37 @@ test("После простоя плата не откатывает облож�
   await syncLibrary();
   assert.equal(snapshot().stacks.length,1);
 });
+
+test("Сайт → старая плата → сайт: раздел доступен, PDF остаётся без повторной загрузки", async () => {
+  const e = fixture();
+  const {categoryRows,libraryStatus} = require("../lib/library-cache.ts");
+  e.stacks = [];
+  const fresh = {...song("a","a.pdf",21),name:"Новая"};
+  e.songs = [fresh];
+  assert.equal(await syncLibrary(),true);
+  e.requests.length = 0;
+  e.local = true;
+  e.songs = [song("a","old.pdf",1)];
+  assert.equal(await syncLibrary(),true);
+  assert.equal(libraryStatus().retained,true);
+  assert.equal(categoryRows("other")[0].name,"Новая");
+  assert.equal((await checkReadiness()).categories[0].state,"ok");
+  e.local = false;
+  e.songs = [fresh];
+  assert.equal(await syncLibrary(),true);
+  assert.equal(categoryRows("other"),null);
+  assert.equal(await bytesAt(),pdf);
+  assert.deepEqual(downloads(e),[]);
+});
+
+test("Отсутствие обложки не означает потерю страницы раздела", async () => {
+  const e = fixture();
+  e.errors.add("/songs/image.jpg");
+  assert.equal(await syncLibrary(),false);
+  const c = (await checkReadiness()).categories[0];
+  assert.equal(c.fileMissing,true);
+  assert.equal(c.pageMissing,false);
+  e.errors.clear();
+  assert.equal(await syncLibrary(),true);
+  assert.equal((await checkReadiness()).categories[0].state,"ok");
+});

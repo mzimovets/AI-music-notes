@@ -32,7 +32,7 @@ interface Item {
   meals?: string[];
   files?: string[];
 }
-interface Snapshot { songs: Item[]; stacks: Item[] }
+interface Snapshot { songs: Item[]; stacks: Item[]; localLists?: string[] }
 interface Index {
   sharedPages?: boolean;
   removed: string[];
@@ -67,9 +67,10 @@ export type LibraryStatus = {
   savedAssets: number;
   cycle: number;
   changed?: boolean;
+  retained?: boolean;
   result?: "ok" | "unavailable" | "incomplete" | "storage";
 };
-const initialStatus: LibraryStatus = { phase: "idle", done: 0, total: 0, present: 0, files: 0, updated: 0, updates: 0, assets: 0, savedAssets: 0, cycle: 0 };
+const initialStatus: LibraryStatus = { retained: false, phase: "idle", done: 0, total: 0, present: 0, files: 0, updated: 0, updates: 0, assets: 0, savedAssets: 0, cycle: 0 };
 let status = initialStatus;
 const listeners = new Set<() => void>();
 export const libraryStatus = () => status;
@@ -174,6 +175,19 @@ export function cachedLists() {
     stacks: read<Row[]>("offline-stacks-v1", []),
   };
 }
+// Не выдаём неполный или устаревший список за готовый раздел.
+export function categoryRows(key: string) {
+  const data = snapshot();
+  if (!data.localLists?.includes(key)) return null;
+  const rows = cachedLists().songs.filter(row => row.category === key);
+  const byId = new Map(rows.map(row => [row._id, row]));
+  const expected = data.songs.filter(item => item.category === key);
+  if (rows.length !== expected.length || !expected.every(item => {
+    const row = byId.get(item.id);
+    return row && (row.updatedAt || 0) === item.updatedAt && row.file?.filename === item.filename;
+  })) return null;
+  return rows;
+}
 function saveLists(songs: Row[], stacks: Row[], removed: Set<string>) {
   const old = cachedLists();
   function combine(before: Row[], incoming: Row[], kind: string) {
@@ -195,7 +209,6 @@ function saveLists(songs: Row[], stacks: Row[], removed: Set<string>) {
     // Даже при исчерпанной квоте онлайн-каталог остаётся доступен.
     volatileLists = { songs: compact, stacks: programs };
   }
-  window.dispatchEvent(new CustomEvent("library-lists"));
   return !volatileLists;
 }
 
@@ -246,8 +259,8 @@ export async function engineReady() {
   return (await Promise.all(engine.map(url => assetReady(url, assetVersion(url))))).every(Boolean);
 }
 export const homeReady = () => pageReady("/", BUILD);
-export const categoryVersion = (c: SongCategory, songs: Item[]) =>
-  sha256(new TextEncoder().encode(JSON.stringify([BUILD, c.name, songs.filter(s => s.category === c.key)
+export const categoryVersion = (c: SongCategory, songs: Item[], local = false) =>
+  sha256(new TextEncoder().encode(JSON.stringify([local ? BUILD + "/local" : BUILD, c.name, songs.filter(s => s.category === c.key)
     .map(s => [s.id, s.revision || s.updatedAt]).sort()])).buffer as ArrayBuffer);
 
 async function network(url: string, rsc = false) {
@@ -401,17 +414,32 @@ async function sync() {
     }
     index.categories = categories;
   }
+  // Для разделов, где источник отстаёт, показываем объединённый список
+  // с устройства. Серверный HTML сам по себе может содержать старые песни.
+  const liveSongs = new Set(songs.accepted.map(r => r._id));
+  const liveStacks = new Set(stacks.accepted.map(r => r._id));
+  const localLists = categories.filter(c =>
+    songs.items.some(s => s.category === c.key && !liveSongs.has(s.id)) ||
+    scores.docs.some(s => s.category === c.key && !liveSongs.has(s._id))
+  ).map(c => c.key);
   const stored = saveLists(songs.accepted, stacks.accepted, removed);
   if (!stored) quotaFailed = true;
   if (scores.legacy || programs.legacy || typeof caches === "undefined" ||
-      !navigator.serviceWorker?.controller) return false;
+      !navigator.serviceWorker?.controller) {
+    window.dispatchEvent(new CustomEvent("library-lists"));
+    return false;
+  }
   index.garbage = Array.from(garbage);
   write(INDEX, index);
-  write(SNAPSHOT, { songs: songs.items, stacks: stacks.items });
+  write(SNAPSHOT, { songs: songs.items, stacks: stacks.items, localLists });
+  // Список публикуется вместе с решением о том, какие разделы брать с устройства.
+  window.dispatchEvent(new CustomEvent("library-lists"));
   lastSuccess = categoriesOk && stored ? Date.now() : 0;
 
-  let failed = !stored || !categoriesOk || songs.accepted.length !== songs.items.length ||
-    stacks.accepted.length !== stacks.items.length;
+  const kept = localLists.length > 0 || liveSongs.size !== songs.items.length ||
+    liveStacks.size !== stacks.items.length;
+  if (kept) publish({ retained: true });
+  let failed = !stored || !categoriesOk;
   // После первой установки запрос сессии часто проходит до активации SW.
   // Обновление выполняется обычным маршрутом NextAuth с его сроком действия.
   // Записываем подтверждение и из окна. При обновлении страницы её
@@ -421,8 +449,6 @@ async function sync() {
   }).then(async response => {
     if (sharedSongPages()) await rememberReaderSession(response);
   }).catch(() => null);
-  const liveSongs = new Set(songs.accepted.map(r => r._id));
-  const liveStacks = new Set(stacks.accepted.map(r => r._id));
   const jobs: (() => Promise<void>)[] = [];
   const files = new Map<string, string>();
   const pdfs = new Map<string, string>();
@@ -520,9 +546,11 @@ async function sync() {
     });
   });
   for (const c of categories) if (categoriesOk) jobs.push(async () => {
-    if (scores.docs.some(s => s.category === c.key && removed.has("song/" + s._id))) return;
-    if (songs.items.some(s => s.category === c.key && !liveSongs.has(s.id))) return;
-    await planPages(["/playlist/" + c.key], await categoryVersion(c, songs.items));
+    if (localLists.includes(c.key) && (!stored || !categoryRows(c.key))) {
+      failed = true;
+      return;
+    }
+    await planPages(["/playlist/" + c.key], await categoryVersion(c, songs.items, localLists.includes(c.key)));
   });
 
   const execute = async (job: () => Promise<void>) => {
@@ -600,7 +628,7 @@ async function sync() {
     publish({ phase: "checking" });
   }
 
-  if (templatesReady && !failed && !index.sharedPages) {
+  if (templatesReady && !failed && !kept && !index.sharedPages) {
     // Только после успешной миграции. Не затрагиваем ноты, стопки и разделы.
     for (const name of pageBuckets) {
       const cache = await caches.open(name);

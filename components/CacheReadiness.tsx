@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Modal, ModalBody, ModalContent, ModalHeader } from "@heroui/modal";
 import {
-  checkReadiness, readinessMode, readinessPercent, stageProgress, type Readiness, type ReadinessItem,
+  libraryProblem, checkReadiness, readinessMode, readinessPercent, stageProgress, type Readiness, type ReadinessItem,
 } from "@/lib/cache-readiness";
 import { libraryStatus, serverStatus, subscribeLibrary } from "@/lib/library-cache";
 import { deviceStorage, type DeviceStorage } from "@/lib/device-storage";
@@ -12,6 +12,7 @@ const RING_LENGTH = 2 * Math.PI * 20;
 
 function stateLabel(item: ReadinessItem) {
   if (item.state === "ok") return "Готово";
+  if (item.pageMissing && item.fileMissing) return "Нет страницы и обложки";
   if (item.state === "stale") return item.file === "stale" ? "Проверить PDF" : "Обновить страницу";
   return item.kind === "song" ? "Нет PDF" : item.kind === "category" ? "Нет обложки" : "Нет файлов";
 }
@@ -36,10 +37,11 @@ export function CacheReadiness() {
         const cycle = libraryStatus().cycle;
         try {
           const value = await checkReadiness();
-          if (repeat.current || cycle !== libraryStatus().cycle) continue;
+          if (repeat.current || cycle !== libraryStatus().cycle) { repeat.current = true; continue; }
           setReadiness(value);
           setError(false);
         } catch {
+          if (repeat.current || cycle !== libraryStatus().cycle) { repeat.current = true; continue; }
           setError(true);
         }
         setCheckedCycle(cycle);
@@ -80,12 +82,11 @@ export function CacheReadiness() {
   const summary = total ? `PDF на устройстве · ${saved} из ${total}` : known ? "В списке нет PDF" : "Библиотека нот";
   const caption = progress?.title ?? (
     complete ? ""
-    : mode === "error" ? sync.result === "storage" ? "Не хватает места" : "Ошибка обновления"
     : mode === "check" ? "Проверяем данные…"
-    : mode === "wait" ? "Ждём подключения"
-    : readiness?.accessOk === false ? "Проверьте вход"
-    : filesComplete ? "Не все страницы доступны"
-    : "Сохранено не всё"
+    : error ? "Не удалось проверить память"
+    : sync.result === "storage" ? "Не хватает места"
+    : mode === "wait" && !known ? "Ждём подключения"
+    : libraryProblem(readiness)
   );
   const counter = progress && `${progress.done} из ${progress.total} · осталось ${progress.remaining}`;
   const detail = progress ? `${progress.title} · ${progress.percent}% · ${counter}`
@@ -93,12 +94,15 @@ export function CacheReadiness() {
     : sync.result === "storage" ? "Не удалось записать данные. Проверьте свободное место на устройстве."
     : sync.phase === "checking" || settling ? "Проверяем сохранённые данные…"
     : sync.result === "unavailable" ? "Сервер недоступен. Продолжим автоматически, когда появится связь."
-    : sync.result === "incomplete" ? "Часть библиотеки не удалось обновить. Повторим автоматически."
+    : readiness?.accessOk === false ? "Для открытия песен без сети нужно подтвердить вход."
+    : sync.result === "incomplete" ? "Не удалось завершить сверку библиотеки на этом устройстве. Повторим автоматически."
     : !known ? "Ждём подключения к сайту или плате. Каталог загрузится автоматически."
     : complete ? ""
-    : readiness?.accessOk === false ? "PDF сохранены. Для открытия песен без сети нужно подтвердить вход."
     : readiness?.filesOk ? "Файлы нот на месте. Страницы обновятся автоматически."
     : "Часть нот ещё не сохранена. Догрузим их автоматически.";
+  const sections = readiness?.categories ?? [];
+  const covers = sections.filter(c => c.fileMissing);
+  const pages = sections.filter(c => c.pageMissing);
   const showNumber = !!progress || (mode === "partial" && total > 0 && saved < total);
   const length = complete ? 100 : progress?.percent ?? (showNumber ? percent : 0);
 
@@ -186,7 +190,7 @@ export function CacheReadiness() {
                       </>}
                       <p className="pt-1 leading-relaxed">
                         {pageCount > 0
-                          ? "Для каждой песни сохраняем две страницы — карточку и просмотр нот. В этот счётчик PDF песен не входят."
+                          ? "Сохраняем страницы приложения для работы без сети. PDF учитываются отдельно."
                           : "Обновляем файлы для работы приложения без сети. PDF песен в этот счётчик не входят."}
                       </p>
                       <p>Перед отключением сети дождитесь зелёной галочки.</p>
@@ -204,12 +208,16 @@ export function CacheReadiness() {
                 <div className="flex flex-wrap gap-2">
                   <Feature ok={readiness.engineOk} label="Просмотр PDF" />
                   <Feature ok={readiness.homeOk} label="Главная" />
-                  <Feature ok={readiness.categories.every(c => c.state === "ok")} label="Разделы" />
+                  <Feature ok={!pages.length} label="Разделы" />
+                  <Feature ok={!covers.length} label="Обложки" />
                 </div>
                 <div>
+                  {sync.retained && <p className="mb-2 text-xs">Каталоги различаются. Сохранили записи с устройства, чтобы не заменить их старыми.</p>}
+                  {!!pages.length && <p className="mb-2 text-xs text-amber-800">Нет актуальной страницы — {pages.map(c => c.title).join(", ")}.</p>}
+                  {!!covers.length && <p className="mb-2 text-xs text-amber-800">Не сохранены обложки — {covers.map(c => c.title).join(", ")}.</p>}
                   <Section title="Карточка и просмотр нот" items={readiness.songs} />
                   <Section title="Страницы стопок" items={readiness.stacks} />
-                  <Section title="Страницы разделов" items={readiness.categories} />
+                  <Section title="Разделы и обложки" items={readiness.categories} />
                 </div>
               </>
             )}
@@ -223,7 +231,7 @@ export function CacheReadiness() {
 function Feature({ ok, label }: { ok: boolean; label: string }) {
   return (
     <span className={`rounded-lg px-2 py-1 text-xs ${ok ? "bg-[#E2F6E9] text-[#166534]" : "bg-[#FEF3D9] text-[#92400E]"}`}>
-      {ok ? "✓" : "…"} {label}
+      {ok ? "✓" : "!"} {label}
     </span>
   );
 }

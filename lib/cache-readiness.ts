@@ -3,7 +3,7 @@
 import { activeBook, offlineAccess } from "./score-vault";
 import { getCategories } from "./categories-store";
 import {
-  sharedSongPages, songPagesReady, assetReady, assetVersion, pageReady, itemReady, engineReady, homeReady, categoryVersion,
+  categoryRows, sharedSongPages, songPagesReady, assetReady, assetVersion, pageReady, itemReady, engineReady, homeReady, categoryVersion,
   snapshot, recentlySynced, mapLimited, fileState, type LibraryStatus,
 } from "./library-cache";
 
@@ -14,6 +14,7 @@ export interface ReadinessItem {
   title: string;
   kind: "stack" | "song" | "category";
   state: ItemState;
+  pageMissing?: boolean;
   fileMissing?: boolean;
   file?: ItemState;
 }
@@ -67,8 +68,11 @@ export async function checkReadiness(): Promise<Readiness> {
   });
   const categories = await mapLimited(getCategories(), async (c): Promise<ReadinessItem> => {
     const missing = !!c.image && !await assetReady(c.image, assetVersion(c.image));
-    const ok = !!globalThis.crypto?.subtle && !missing && await pageReady("/playlist/" + c.key, await categoryVersion(c, data.songs));
-    return { id: c.key, title: c.name, kind: "category", state: ok ? "ok" : missing ? "missing" : "stale", fileMissing: missing };
+    const local = !!data.localLists?.includes(c.key);
+    const ok = !!globalThis.crypto?.subtle && (!local || !!categoryRows(c.key)) &&
+      await pageReady("/playlist/" + c.key, await categoryVersion(c, data.songs, local));
+    return { id: c.key, title: c.name, kind: "category", state: missing ? "missing" : ok ? "ok" : "stale",
+      fileMissing: missing, pageMissing: !ok };
   });
   const engineOk = await engineReady();
   const homeOk = await homeReady();
@@ -97,15 +101,30 @@ export function offlineReady(r: Readiness | null) {
   return !!r?.known && r.accessOk !== false && r.filesOk && r.ready === r.total;
 }
 
+export function libraryProblem(r: Readiness | null) {
+  if (!r?.known) return "Проверка библиотеки";
+  if (r.accessOk === false) return "Проверьте вход";
+  if (!r.filesOk) return "Не все PDF сохранены";
+  if (!r.engineOk) return "Просмотр PDF недоступен";
+  if (!r.homeOk) return "Не сохранена главная";
+  if (r.songs.some(s => s.state !== "ok")) return "Не все карточки сохранены";
+  if (r.stacks.some(s => s.state !== "ok")) return "Проверьте стопки";
+  if (r.categories.some(c => c.pageMissing)) return "Не все разделы сохранены";
+  if (r.categories.some(c => c.fileMissing)) return "Не все обложки сохранены";
+  return "Сверка библиотеки не завершена";
+}
+
 // Режим кольца зависит от работы очереди. Наличие 100% PDF само по себе
 // не подтверждает, что доступны страницы и просмотрщик текущей сборки.
 export function readinessMode(r: Readiness | null, sync: LibraryStatus, checkedCycle: number, readError: boolean) {
   if (sync.phase === "downloading") return "download";
   if (sync.phase === "updating") return "update";
-  if (readError || sync.result === "storage" || sync.result === "incomplete") return "error";
+  if (sync.phase === "checking" && (readError || sync.result === "incomplete")) return "check";
+  if (readError || sync.result === "storage") return "error";
 
   const verifying = sync.phase === "checking" || checkedCycle !== sync.cycle;
   if (verifying && (sync.changed || !r)) return "check";
+  if (sync.result === "incomplete") return "error";
   if (offlineReady(r)) return "ready";
   if (!r?.known || sync.result === "unavailable") return "wait";
   return "partial";
